@@ -10,6 +10,8 @@
 #include <shlobj.h>
 #include <dbghelp.h>
 #include <wincrypt.h>
+#include <wintrust.h>
+#include <softpub.h>
 #include <stdint.h>
 #include <atomic>
 #include <cstring>
@@ -24,6 +26,13 @@ static wchar_t s_expectedClientPath[MAX_PATH];
 static constexpr size_t HASH_SIZE = 32;
 static uint8_t s_expectedClientHash[HASH_SIZE] = {};
 static std::atomic<bool> s_hashValid{false};
+
+// Cert pinning (V1 fix): SHA-256 thumbprint of the signer certificate of
+// RAMFlux.exe captured at helper startup. Empty => boot binary was unsigned
+// (dev build): fall back to hash-only check with a warning.
+static constexpr size_t CERT_THUMB_SIZE = 32;
+static uint8_t s_expectedCertThumb[CERT_THUMB_SIZE] = {};
+static std::atomic<bool> s_certPinned{false};
 
 static bool computeFileHash(const wchar_t* path, uint8_t outHash[HASH_SIZE]) {
     HANDLE hFile = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
@@ -53,6 +62,44 @@ static bool computeFileHash(const wchar_t* path, uint8_t outHash[HASH_SIZE]) {
     CryptReleaseContext(hProv, 0);
     CloseHandle(hFile);
     return got && len == HASH_SIZE;
+}
+
+// Returns true + fills thumb with the SHA-256 of the signer's leaf certificate
+// if 'path' carries a valid Authenticode signature; false otherwise.
+static bool getSignerThumbprint(const wchar_t* path, uint8_t thumbOut[CERT_THUMB_SIZE]) {
+    WINTRUST_FILE_INFO fileInfo{};
+    fileInfo.cbStruct = sizeof(fileInfo);
+    fileInfo.pcwszFilePath = path;
+    GUID policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    WINTRUST_DATA wd{};
+    wd.cbStruct = sizeof(wd);
+    wd.dwUIChoice = WTD_UI_NONE;
+    wd.fdwRevocationChecks = WTD_REVOKE_NONE;
+    wd.dwUnionChoice = WTD_CHOICE_FILE;
+    wd.pFile = &fileInfo;
+    wd.dwStateAction = WTD_STATEACTION_VERIFY;
+    bool ok = false;
+    PCCERT_CONTEXT signer = nullptr;
+    if(WinVerifyTrust(nullptr, &policy, &wd) == ERROR_SUCCESS) {
+        CRYPT_PROVIDER_DATA const* prov =
+            WTHelperProvDataFromStateData(wd.hWVTStateData);
+        if(prov && prov->csSigners > 0 && prov->pasSigners
+            && prov->pasSigners[0].csCertChain > 0 && prov->pasSigners[0].pasCertChain) {
+            signer = CertDuplicateCertificateContext(
+                prov->pasSigners[0].pasCertChain[0].pCert);
+        }
+    }
+    wd.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust(nullptr, &policy, &wd);
+    if(signer) {
+        DWORD tlen = CERT_THUMB_SIZE;
+        if(CertGetCertificateContextProperty(signer, CERT_HASH_PROP_ID,
+            thumbOut, &tlen) && tlen == CERT_THUMB_SIZE) {
+            ok = true;
+        }
+        CertFreeCertificateContext(signer);
+    }
+    return ok;
 }
 
 static PSECURITY_DESCRIPTOR createGlobalMutexSD() {
@@ -367,6 +414,19 @@ static bool verifyClient(HANDLE hPipe) {
     for(size_t i = 0; i < HASH_SIZE; ++i) {
         if(clientHash[i] != s_expectedClientHash[i]) { match = false; break; }
     }
+    if(!match) { RevertToSelf(); return false; }
+
+    // Cert pinning: if the boot-time binary was signed, the connecting binary
+    // must carry the SAME signer. This defeats hash-repin (replace exe +
+    // restart helper) because the attacker cannot sign with our key.
+    if(s_certPinned.load(std::memory_order_acquire)) {
+        uint8_t clientThumb[CERT_THUMB_SIZE]{};
+        bool thumbOk = getSignerThumbprint(exePath, clientThumb);
+        if(!thumbOk) { RevertToSelf(); return false; }
+        for(size_t i = 0; i < CERT_THUMB_SIZE; ++i) {
+            if(clientThumb[i] != s_expectedCertThumb[i]) { match = false; break; }
+        }
+    }
     RevertToSelf();
     return match;
 }
@@ -495,6 +555,15 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         if(computeFileHash(s_expectedClientPath, h)) {
             memcpy(s_expectedClientHash, h, HASH_SIZE);
             s_hashValid.store(true, std::memory_order_release);
+        }
+        // Opportunistic cert pinning: if the boot binary is Authenticode-signed,
+        // pin its signer; unsigned dev builds keep hash-only check (with warning).
+        uint8_t thumb[CERT_THUMB_SIZE]{};
+        if(getSignerThumbprint(s_expectedClientPath, thumb)) {
+            memcpy(s_expectedCertThumb, thumb, CERT_THUMB_SIZE);
+            s_certPinned.store(true, std::memory_order_release);
+        } else {
+            OutputDebugStringW(L"RAMFluxHelper: client binary unsigned, cert pinning disabled (dev mode).");
         }
     }
     PSECURITY_DESCRIPTOR mutexSd = nullptr;

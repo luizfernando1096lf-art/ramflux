@@ -157,7 +157,7 @@ add_executable(RAMFluxHelper WIN32
 target_include_directories(RAMFluxHelper PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
-target_link_libraries(RAMFluxHelper PRIVATE psapi dbghelp)
+target_link_libraries(RAMFluxHelper PRIVATE psapi dbghelp wintrust crypt32)
 
 add_executable(RAMFlux
     src/main.cpp
