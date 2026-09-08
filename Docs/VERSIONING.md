@@ -4,23 +4,34 @@ All version strings must be updated together on each release.
 
 ## Files to Update
 
-| File | Field | Example |
-|------|-------|---------|
-   | `src/shared/Constants.h:9` | `APP_VERSION` | `"2.47.0"` |
-   | `CMakeLists.txt:2` | `project(VERSION ...)` | `2.47.0` |
-   | `installer.wxs:4` | `Package Version` | `"2.47.0"` |
-   | `resources/app.rc:4-5` | `FILEVERSION` / `PRODUCTVERSION` | `2,47,0,0` |
-   | `resources/app.rc:18,23` | `FileVersion` / `ProductVersion` | `"2.47.0.0"` |
-   | `resources/helper.rc:4-5` | `FILEVERSION` / `PRODUCTVERSION` | `2,47,0,0` |
-   | `resources/helper.rc:18,23` | `FileVersion` / `ProductVersion` | `"2.47.0.0"` |
-   | `resources/app.manifest:6` | `assemblyIdentity version` | `"2.47.0.0"` |
-   | `resources/helper.manifest:6` | `assemblyIdentity version` | `"2.47.0.0"` |
-   | `resources/manual_pt.txt:4` | Version text | `Versao 2.47.0` |
-   | `resources/manual_en.txt:4` | Version text | `Version 2.47.0` |
+| File | Field | Example (v2.52.0) |
+|------|-------|-------------------|
+   | `src/shared/Constants.h:9` | `APP_VERSION` | `"2.52.0"` |
+   | `CMakeLists.txt:2` | `project(VERSION ...)` | `2.52.0` |
+   | `installer.wxs:4` | `Package Version` | `"2.52.0"` |
+   | `resources/app.rc:4-5` | `FILEVERSION` / `PRODUCTVERSION` | `2,52,0,0` |
+   | `resources/app.rc:18,23` | `FileVersion` / `ProductVersion` | `"2.52.0.0"` |
+   | `resources/helper.rc:4-5` | `FILEVERSION` / `PRODUCTVERSION` | `2,52,0,0` |
+   | `resources/helper.rc:18,23` | `FileVersion` / `ProductVersion` | `"2.52.0.0"` |
+   | `resources/app.manifest:6` | `assemblyIdentity version` | `"2.52.0.0"` |
+   | `resources/helper.manifest:6` | `assemblyIdentity version` | `"2.52.0.0"` |
+   | `resources/manual_pt.txt:4` | Version text | `Versão 2.52.0` (+ changelog entry) |
+   | `resources/manual_en.txt:4` | Version text | `Version 2.52.0` (+ changelog entry) |
+   | `README.md:5` | version badge | `version-2.52.0` |
+   | `CHANGELOG.md:3` | release section | `## [2.52.0] - YYYY-MM-DD` |
+   | `scripts/package_portable.ps1:2` | default `$Version` | `"2.52.0"` |
+   | `.github/workflows/ci.yml` | portable step version | `2.52.0` |
+   | `Docs/ROADMAP.md` | sync with root `ROADMAP.md` | copy after edits |
 ...
-- `FILEVERSION`/`PRODUCTVERSION` string uses dots: `"2.45.0.0"`
-- `APP_VERSION` uses dots: `"2.45.0"`
-- Manifest version uses dots: `"2.45.0.0"`
+- `FILEVERSION`/`PRODUCTVERSION` string uses dots: `"2.52.0.0"`
+- `APP_VERSION` uses dots: `"2.52.0"`
+- Manifest version uses dots: `"2.52.0.0"`
+
+## Critical: new runtime DLLs must be added to installer.wxs
+`windeployqt6` may pull new DLLs (e.g. `Qt6Concurrent.dll` when adding Qt modules).
+Every `*.dll` in `build2/deploy/` root must have a `<File>` entry in `installer.wxs`,
+or the MSI will ship without it (see the `libbrotlidec.dll` incident, v2.51.0).
+Checklist: `Get-ChildItem build2\deploy -Filter *.dll` vs `Select-String installer.wxs File`.
 
 ## Critical: MSI Source Directory
 The `installer.wxs` references files from `build/deploy/`. After rebuilding with `cmake --build`, always run:

@@ -3,7 +3,9 @@
 
 # RAMFlux Development Phases
 
-> **Status v2.45.0**: Phases 1-38 concluídos.
+> **Status v2.52.0**: Phases 1-40 concluídos.
+> - Sétima auditoria + Fase 1 & 2: off-UI thread (M1/M2), CI blindado, standby inteligente, portable ZIP + CLI `--optimize --json`, timeline + explicabilidade, preditor 60s crítico, protótipo Dedup/NUMA, cert pinning no Helper, pipeline de assinatura (v2.52.0)
+> - Sexta auditoria (segurança & estabilidade): NTAPI accounting, critical-process guards, update URL estrita, IPC mútuo, plugins path fix, PID-reuse/TOCTOU, reversão de estado QoS/GameMode/Mining (v2.51.0)
 > - Quinta auditoria: 30 bugs corrigidos — 2 CRÍTICOS, 8 ALTOS, 12 MÉDIOS, 8 BAIXOS (v2.45.0)
 > - Índice de Saúde científico: scoring contínuo ponderado (pressure 35%, commit 20%, hard faults 15%, tendência de page faults 10%, page file 10%, pool do kernel 5%, compressão 5%) + gráfico de tendência na aba Health (v2.44.2)
 > - Optimizer preditivo por IA: limpeza preventiva quando a previsão de pressão indica pico (confiança >= 0.6), com cooldown de 2 min e adiamento por anomalia/E/S/bateria (v2.44.2)
@@ -972,6 +974,40 @@ Create a dedicated "Forecast" UI tab showing real-time pressure predictions, his
 **Build:** MinGW 13.1.0, Qt 6.11.0, deployed to `C:\RAMFlux`
 
 ---
+
+# PHASE 39 — DEEP HARDENING (v2.52.0)
+
+Auditoria profunda IPC/pipes/helper/plugins/DLL (2 agentes em paralelo, 22 achados):
+
+**Helper/IPC (9 achados, todos corrigidos):**
+- Pipe `nMaxInstances 2→1` (squatter), SDDL + `S:(ML;;NW;;;HI)`, comando remoto `QUIT` removido
+- `TRIM:<pid>` com parsing estrito `wcstoul` + deny-list de críticos no helper elevado
+- `verifyClient`: token `SecurityImpersonation` + integridade ≥ Medium, backoff após 5 falhas
+- Minidump `MiniDumpWithIndirectlyReferencedMemory` → `MiniDumpNormal`
+- Cliente valida servidor por **mesmo diretório** (anti-squatter)
+
+**Plugins/DLL (13 achados, todos corrigidos):**
+- Gate Authenticode (`WinVerifyTrust`) obrigatório para plugins; `wintrust+crypt32` no link
+- `winmm.dll` via System32 absoluto; `SetDefaultDllDirectories` + `SetDllDirectoryW(L"")` no `main`
+- Removido `LOAD_LIBRARY_SEARCH_APPLICATION_DIR`; `exeDir()` fail-closed (sem fallback CWD)
+- UAF `executeAll` vs `unloadAll`: register-before-wait, re-verificação, drain duplo, flag `m_unloading`
+
+**NTAPI:** `isCriticalSystemProcess` reescrito (era código morto) + fail-closed; reaper de jobs zumbis do firewall; `ScopedPrivilege` `noexcept`.
+
+**Validação científica:** fórmula de pressão replicada em 5 cenários — emergência real pontuava 75.3 (nunca Critical). Recalibração (`free<0.5GB +20`, `memLoad≥90 +10`): idle 13.9 / normal 33.2 / high 66.3 / critical 95.3 / cache-heavy 36.5, monotonicidade confirmada.
+
+# PHASE 40 — FASE 1 & 2 + ASSINATURA (v2.52.0)
+
+- **#1 CI blindado** (`.github/workflows/ci.yml`): MSYS2 Qt6, `windeployqt6`, check `libbrotlidec.dll`, `wix build` MSI + smoke test, ZIP portable, step de assinatura via secrets
+- **#2 Off-UI thread** (M1/M2): `IoDashboardWidget`, `ProcessListWidget` (7 chamadas), `SettingsDialog` (9 chamadas), `MainWindow` → `QtConcurrent` + `QFutureWatcher`; `Qt6::Concurrent` no CMake
+- **#3 Standby inteligente**: `FluxCleaner::intelligentStandbyClean()` por `pressureScore` (LOWEST/BELOW_NORMAL/NORMAL), integrado em `adaptiveClean`
+- **#4 Portable + CLI**: `scripts/package_portable.ps1`, `RAMFlux.exe --optimize --json --once --help`
+- **#5 Timeline**: `HistoryChart` reativado + `QScatterSeries` GAME/MINER + `QLabel` explicativo
+- **#6 Preditor 60s**: `PressurePredicted` se `pred60≥85% && conf≥60%`, previsão na UI
+- **#7 Dedup/NUMA (protótipo)**: `tryOfferDuplicates()`, `balanceNumaIfNeeded()` a cada 60s
+- **Cert pinning**: helper pinna thumbprint SHA-256 do signer (oportunista; dev unsigned segue hash-only)
+- **Signing pipeline**: `scripts/sign_release.ps1` (SHA-256 + RFC3161 + verify), `Docs/SIGNING.md`, rotação por mesma chave
+- **Dependências MSI**: `Qt6Concurrent.dll` + 23 DLLs adicionadas ao `installer.wxs` (MSI 33.9MB)
 
 # FINAL TARGET
 

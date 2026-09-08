@@ -47,7 +47,7 @@ User interface layer.
 **Key Components:** MainWindow, SettingsDialog, DashboardWidget, ConsoleWidget, ThemeManager (3 themes — Mocha/Latte/Nord, QSS generation, runtime re-styling via `applyTo()`)
 
 **Rules:**
-- never call NTAPI directly
+- never call NTAPI synchronously on the UI thread — use `QtConcurrent::run` + `QFutureWatcher` (M1/M2 fix, v2.52.0: IoDashboard, ProcessList, Settings diagnostics, MainWindow map/fullscreen)
 - no heavy processing
 - UI thread safety required
 
@@ -61,10 +61,14 @@ Pressure scoring and optimization decision engine.
 
 **Responsibilities:** calculatePressureScore() with weighted components (pressure, commit, faults, trends, page file, kernel pool, compression, cache), adaptive thresholds, pre-game optimization decisions
 
+**Calibration (2026-09, scientifically validated):** 5-scenario replication showed genuine emergencies scored ~75 (Critical unreachable). Added `free<0.5GB +20` and `memLoad≥90 +10` → idle 13.9 / normal 33.2 / high 66.3 / critical 95.3 / cache-heavy 36.5, monotonicity in faults confirmed.
+
 ### `src/plugins`
 DLL-based plugin system for user-defined optimization routines.
 
 **Responsibilities:** plugin loading (LoadLibraryExW with restricted search), sandboxed execution (IPluginContext whitelist), timeout enforcement (5s per-plugin), PluginManager IModule integration
+
+**Hardening (v2.52.0):** Authenticode gate (`WinVerifyTrust`, unsigned rejected), no `LOAD_LIBRARY_SEARCH_APPLICATION_DIR`, `exeDir()` fail-closed (no CWD fallback), UAF fix (register-before-wait, membership re-verify, double drain, `m_unloading` flag). Full out-of-process host deferred to v3.0 — see ROADMAP #7.
 
 ### `src/power`
 Dynamic power plan management.
@@ -191,6 +195,8 @@ Game Mode 3.0 — DirectX-integrated game detection and optimization.
 Privileged helper process communication.
 
 **Responsibilities:** IPC with RAMFluxHelper.exe, command dispatch, admin-level operations
+
+**Hardening (v2.52.0):** pipe `nMaxInstances=1` + `S:(ML;;NW;;;HI)` integrity label, remote `QUIT` removed, strict `TRIM:<pid>` parsing (`wcstoul` + critical deny-list), `verifyClient` requires `SecurityImpersonation` token ≥ Medium integrity + auth-failure backoff, minidump `MiniDumpNormal`, client validates server by same-directory, **opportunistic cert pinning** (signer SHA-256 thumbprint; unsigned dev builds stay hash-only). Release signing via `scripts/sign_release.ps1` — see `Docs/SIGNING.md`.
 
 ### `src/analyzer`
 Process analysis engine.
