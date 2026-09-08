@@ -1,7 +1,7 @@
 ==============================
         RAMFlux - User Manual
 ==============================
-Version 2.52.0
+Version 2.53.0
 
 TABLE OF CONTENTS
 1. Introduction
@@ -747,6 +747,16 @@ Security, Thread Safety & Correctness Audit v4 (v2.44.1):
 - LOW: helper privilege now disabled on error paths
 - LOW: ConfigIO — double-to-uint64 casts guarded against
   negative values
+
+Version 2.53.0 — Deep Hardening + Scientific Validation:
+- Helper cert pinning (opportunistic signer thumbprint, defeats hash-repin)
+- Pipe: nMaxInstances=1, integrity SACL, remote QUIT removed, strict TRIM parse
+- verifyClient: impersonation-level + medium-integrity token check, backoff
+- Plugins: Authenticode gate mandatory, no app-dir search, UAF fix, fail-closed dir
+- DLL: winmm absolute path, SetDefaultDllDirectories at startup
+- NTAPI: isCriticalSystemProcess rewritten (was dead code) + fail-closed
+- Pressure calibration validated (critical 95.3 reachable)
+- Signing pipeline: sign_release.ps1 + CI step + Docs/SIGNING.md
 
 Version 2.52.0 — Seventh Audit (Fase 1 & 2):
 - UI thread: NtApi off-UI via QtConcurrent (IoDashboard, ProcessList, Settings, MainWindow)

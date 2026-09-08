@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.53.0] - 2026-09-08
+
+### Deep Hardening (22 findings, all fixed)
+- **Helper cert pinning** - opportunistic signer SHA-256 thumbprint in `verifyClient`; defeats hash-repin; unsigned dev builds stay hash-only
+- **Pipe** - `nMaxInstances` 2→1 (squatter), `S:(ML;;NW;;;HI)` integrity label, remote `QUIT` removed, strict `TRIM:<pid>` (`wcstoul` + critical deny-list)
+- **verifyClient** - `SecurityImpersonation` token ≥ Medium integrity required, auth-failure backoff, `MiniDumpNormal`
+- **Client** - `verifyServerPipe` requires server in same directory as client
+- **Plugins** - mandatory Authenticode gate (`WinVerifyTrust`), no `LOAD_LIBRARY_SEARCH_APPLICATION_DIR`, `exeDir()` fail-closed, execute/unload UAF fix (register-before-wait, re-verify, double drain)
+- **DLL** - `winmm.dll` via System32 absolute path; `SetDefaultDllDirectories` + `SetDllDirectoryW(L"")` at startup
+- **NTAPI** - `isCriticalSystemProcess` rewritten (was dead code comparing against empty string) + fail-closed + extended list; firewall job zombie reaper; `ScopedPrivilege` `noexcept`
+
+### Scientific Validation
+- **Pressure calibration** - 5-scenario replication proved genuine emergencies scored ~75 (Critical unreachable); added `free<0.5GB +20`, `memLoad≥90 +10` → idle 13.9 / normal 33.2 / high 66.3 / critical 95.3 / cache-heavy 36.5, monotonicity confirmed
+
+### Signing & Docs
+- **Signing pipeline** - `scripts/sign_release.ps1` (SHA-256 + RFC3161 + verify), CI step gated on `WINDOWS_CERT_PFX_B64`, `Docs/SIGNING.md` with rotation policy
+- **Docs** - `ARCHITECTURE`/`PHASES` (39-40)/`VERSIONING`/`ROADMAP` synced to v2.52.0 state
+
 ## [2.52.0] - 2026-08-25
 
 ### UI Thread (M1/M2) & CI

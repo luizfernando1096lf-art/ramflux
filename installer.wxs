@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
-  <Package Name="RAMFlux" Manufacturer="RAMFlux" Version="2.52.0"
+  <Package Name="RAMFlux" Manufacturer="RAMFlux" Version="2.53.0"
            UpgradeCode="7E52A1B3-8C4D-4F2E-9A6B-1C3D5E7F9A0B"
            Compressed="yes" Scope="perMachine">
     <MajorUpgrade DowngradeErrorMessage="A newer version of RAMFlux is already installed." />

@@ -6,7 +6,7 @@
 #include <vector>
 namespace RAMFlux::Constants {
 inline constexpr const char* APP_NAME = "RAMFlux";
-inline constexpr const char* APP_VERSION = "2.52.0";
+inline constexpr const char* APP_VERSION = "2.53.0";
 inline constexpr const char* APP_AUTHOR = "RAMFlux Team";
 inline constexpr int POLLING_INTERVAL_MS = 10000;
 inline constexpr int UI_UPDATE_INTERVAL_MS = 1000;
