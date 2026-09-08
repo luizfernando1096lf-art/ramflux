@@ -262,10 +262,10 @@ target_link_libraries(RAMFlux PRIVATE
 )
 
 if(MINGW)
-    target_link_libraries(RAMFlux PRIVATE psapi dbghelp wtsapi32 dxgi powrprof)
+    target_link_libraries(RAMFlux PRIVATE psapi dbghelp wtsapi32 dxgi powrprof wintrust crypt32)
 endif()
 if(MSVC)
-    target_link_libraries(RAMFlux PRIVATE psapi dbghelp wtsapi32 dxgi powrprof)
+    target_link_libraries(RAMFlux PRIVATE psapi dbghelp wtsapi32 dxgi powrprof wintrust crypt32)
 endif()
 
 set_target_properties(RAMFlux PROPERTIES

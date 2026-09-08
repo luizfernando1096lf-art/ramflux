@@ -117,7 +117,11 @@ int main(int argc, char* argv[]) {    bool headless = false;    bool cleanOnce =
         fprintf(stdout, "  --help                 Show this help\n");
         return 0;
     }        SetUnhandledExceptionFilter(crashHandler);
-    SetErrorMode(SEM_FAILCRITICALERRORS);    markStartup("Init begin");    QApplication app(argc, argv);        app.setApplicationName("RAMFlux");
+    SetErrorMode(SEM_FAILCRITICALERRORS);
+    // DLL hijacking hardening: must run before QApplication/Qt plugin loads.
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    SetDllDirectoryW(L"");
+    markStartup("Init begin");    QApplication app(argc, argv);        app.setApplicationName("RAMFlux");
     app.setApplicationVersion(RAMFlux::Constants::APP_VERSION);    app.setOrganizationName("RAMFlux");    app.setWindowIcon(QIcon(":/app.ico"));
     Logger::instance().setLogFile("RAMFlux.log");
     if(!headless) {        Logger::instance().info("[RAMFlux] Initializing GUI...");    }    markStartup("Register modules");    auto& core = RAMFlux::Core::FluxCore::instance();    core.moduleManager().registerModule(        std::make_unique<RAMFlux::Telemetry::FluxTelemetry>());    core.moduleManager().registerModule(        std::make_unique<RAMFlux::Cleaner::FluxCleaner>());    core.moduleManager().registerModule(        std::make_unique<RAMFlux::Optimizer::FluxOptimizer>());    core.moduleManager().registerModule(        std::make_unique<RAMFlux::Scheduler::FluxScheduler>());    core.moduleManager().registerModule(        std::make_unique<RAMFlux::Analyzer::FluxProcessAnalyzer>());        core.moduleManager().registerModule(
