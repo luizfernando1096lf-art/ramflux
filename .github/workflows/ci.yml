@@ -66,3 +66,17 @@ jobs:
           & "$env:USERPROFILE\.dotnet\tools\wix.exe" build --help | Out-Null
           if ((Get-Item "RAMFlux-${{ github.sha }}.msi").Length -lt 10MB) { throw "MSI too small, missing DLLs?" }
           Write-Host "CI passed: MSI contains dependencies"
+
+      - name: Sign artifacts (production cert)
+        # Runs only when the PFX secret is configured. Without it, artifacts
+        # stay unsigned and the helper/plugin gates fall back to hash-only.
+        if: ${{ secrets.WINDOWS_CERT_PFX_B64 != '' }}
+        shell: pwsh
+        run: |
+          $pfxBytes = [Convert]::FromBase64String("${{ secrets.WINDOWS_CERT_PFX_B64 }}")
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\ramflux.pfx", $pfxBytes)
+          $sec = ConvertTo-SecureString "${{ secrets.WINDOWS_CERT_PASSWORD }}" -AsPlainText -Force
+          pwsh -File scripts/sign_release.ps1 `
+            -Files "build2/deploy/RAMFlux.exe","build2/deploy/RAMFluxHelper.exe","RAMFlux-${{ github.sha }}.msi" `
+            -PfxPath "$env:RUNNER_TEMP\ramflux.pfx" -PfxPassword $sec
+          Remove-Item "$env:RUNNER_TEMP\ramflux.pfx" -Force
