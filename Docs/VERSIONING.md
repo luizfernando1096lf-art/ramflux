@@ -4,34 +4,53 @@ All version strings must be updated together on each release.
 
 ## Files to Update
 
-| File | Field | Example (v2.52.0) |
+| File | Field | Example (v2.53.1) |
 |------|-------|-------------------|
-   | `src/shared/Constants.h:9` | `APP_VERSION` | `"2.52.0"` |
-   | `CMakeLists.txt:2` | `project(VERSION ...)` | `2.52.0` |
-   | `installer.wxs:4` | `Package Version` | `"2.52.0"` |
-   | `resources/app.rc:4-5` | `FILEVERSION` / `PRODUCTVERSION` | `2,52,0,0` |
-   | `resources/app.rc:18,23` | `FileVersion` / `ProductVersion` | `"2.52.0.0"` |
-   | `resources/helper.rc:4-5` | `FILEVERSION` / `PRODUCTVERSION` | `2,52,0,0` |
-   | `resources/helper.rc:18,23` | `FileVersion` / `ProductVersion` | `"2.52.0.0"` |
-   | `resources/app.manifest:6` | `assemblyIdentity version` | `"2.52.0.0"` |
-   | `resources/helper.manifest:6` | `assemblyIdentity version` | `"2.52.0.0"` |
-   | `resources/manual_pt.txt:4` | Version text | `Versão 2.52.0` (+ changelog entry) |
-   | `resources/manual_en.txt:4` | Version text | `Version 2.52.0` (+ changelog entry) |
-   | `README.md:5` | version badge | `version-2.52.0` |
-   | `CHANGELOG.md:3` | release section | `## [2.52.0] - YYYY-MM-DD` |
-   | `scripts/package_portable.ps1:2` | default `$Version` | `"2.52.0"` |
-   | `.github/workflows/ci.yml` | portable step version | `2.52.0` |
-   | `Docs/ROADMAP.md` | sync with root `ROADMAP.md` | copy after edits |
+| `src/shared/Constants.h:9` | `APP_VERSION` | `"2.53.1"` |
+| `CMakeLists.txt:2` | `project(VERSION ...)` | `2.53.1` |
+| `installer.wxs:4` | `Package Version` | `"2.53.1"` |
+| `resources/app.rc:4-5` | `FILEVERSION` / `PRODUCTVERSION` | `2,53,1,0` |
+| `resources/app.rc:18,23` | `FileVersion` / `ProductVersion` | `"2.53.1.0"` |
+| `resources/helper.rc:4-5` | `FILEVERSION` / `PRODUCTVERSION` | `2,53,1,0` |
+| `resources/helper.rc:18,23` | `FileVersion` / `ProductVersion` | `"2.53.1.0"` |
+| `resources/app.manifest:6` | `assemblyIdentity version` | `"2.53.1.0"` |
+| `resources/helper.manifest:6` | `assemblyIdentity version` | `"2.53.1.0"` |
+| `resources/manual_pt.txt:4` | Version text | `Versão 2.53.1` (+ changelog entry) |
+| `resources/manual_en.txt:4` | Version text | `Version 2.53.1` (+ changelog entry) |
+| `README.md:5` | version badge | `version-2.53.1` |
+| `CHANGELOG.md:3` | release section | `## [2.53.1] - YYYY-MM-DD` |
+| `scripts/package_portable.ps1:2` | default `$Version` | `"2.53.1"` |
+| `.github/workflows/ci.yml` | portable step version | `2.53.1` |
+| `Docs/ROADMAP.md` | sync with root `ROADMAP.md` | copy after edits |
 ...
-- `FILEVERSION`/`PRODUCTVERSION` string uses dots: `"2.52.0.0"`
-- `APP_VERSION` uses dots: `"2.52.0"`
-- Manifest version uses dots: `"2.52.0.0"`
+- `FILEVERSION`/`PRODUCTVERSION` string uses dots: `"2.53.1.0"`
+- `APP_VERSION` uses dots: `"2.53.1"`
+- Manifest version uses dots: `"2.53.1.0"`
 
-## Critical: new runtime DLLs must be added to installer.wxs
-`windeployqt6` may pull new DLLs (e.g. `Qt6Concurrent.dll` when adding Qt modules).
-Every `*.dll` in `build2/deploy/` root must have a `<File>` entry in `installer.wxs`,
-or the MSI will ship without it (see the `libbrotlidec.dll` incident, v2.51.0).
-Checklist: `Get-ChildItem build2\deploy -Filter *.dll` vs `Select-String installer.wxs File`.
+## Critical: every deployed runtime file must be listed in installer.wxs
+`windeployqt6` may pull new DLLs (e.g. `Qt6Concurrent.dll`) **and new plugin
+subdirectories**. The check is recursive: **every file** under
+`build2/deploy/` (root *and* `platforms/`, `imageformats/`, `styles/`, `tls/`,
+`networkinformation/`, `generic/`, `iconengines/`) must have a `<File>` entry in
+`installer.wxs`, or the MSI ships without it.
+
+Past incidents: `libbrotlidec.dll` (v2.51.0) and the image-format/network
+plugins `qicns/qjp2/qmng/qtga/qtiff/qwbmp/qwebp/qglib` (v2.53.1 - the old
+checklist only compared the deploy root).
+
+Verification (must print `OK` before packaging):
+```powershell
+$tmp = "$env:TEMP\msi_check"; Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+Start-Process msiexec -ArgumentList '/a',"`"$PWD\RAMFlux-$v.msi`"",'/qn',"TARGETDIR=`"$tmp`"" -Wait
+$deploy = Get-ChildItem build2\deploy -Recurse -File | % Name
+$msi    = Get-ChildItem $tmp -Recurse -File | % Name
+$missing = $deploy | ? { $msi -notcontains $_ }
+if ($missing) { $missing } else { 'OK' }
+```
+
+Related: `scripts/package_portable.ps1` stages the deploy tree and drops
+`.log/.dmp/.ini/.pdb`, so runtime logs from local test runs never reach the
+portable ZIP.
 
 ## Critical: MSI Source Directory
 The `installer.wxs` references files from `build/deploy/`. After rebuilding with `cmake --build`, always run:
@@ -45,3 +64,6 @@ Note: this project deploys to `build2/deploy/` (which contains the Qt plugin/ass
 copy build\RAMFlux.exe build2\deploy\RAMFlux.exe
 copy build\RAMFluxHelper.exe build2\deploy\RAMFluxHelper.exe
 ```
+
+
+

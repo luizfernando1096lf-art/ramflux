@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.53.1] - 2026-09-09
+
+### Critical fixes (audit v2.53.0)
+- **Memory list privilege** - `NtSetSystemInformation(0x50/0x53/0x54)` is guarded by `SeProfileSingleProcessPrivilege`; the code enabled `SeLockMemoryPrivilege` (never granted by default), so standby/modified/working-set cleaning was a silent no-op (logs: 0 MB recovered in 266 of 269 cleans with ~46 GB standby). Fixed in `FluxNTAPI` (7 call sites) and Helper, which now reports the NTSTATUS of every failed request
+- **Helper zombie** - if `createPipeSecurity()` failed the pipe thread returned while `WinMain` waited on `g_stopEvent` forever: an elevated process with no pipe, holding the singleton mutex. Now signals shutdown
+- **`isProtectedInstallPath` fail-open** - a failing `SHGetFolderPathW` left the prefix empty, so *any* directory counted as protected and the helper registered an elevated logon task for a user-writable binary (privilege escalation). Now fail-closed + whole-directory prefix match
+- **Critical-process guards** - `MemoryQoS` `killOnViolation`, watchdog `Restart` and the UI "Terminate Process" action could kill/restart `lsass`/`csrss`/`svchost` (bugcheck). All three now use the shared deny-list in `ProcessUtils` (single source of truth)
+
+### Security
+- **Plugin publisher pinning** - plugins must be signed by the **same** certificate as `RAMFlux.exe` (a valid-but-foreign Authenticode signature no longer grants in-process execution). Unsigned dev builds keep the previous gate with a warning
+- **Overlapped I/O lifetime** - timeouts now use `CancelIoEx` + `GetOverlappedResult(..., TRUE)` so the stack `OVERLAPPED` is never touched after the function returns
+
+### Correctness
+- **Single pressure definition** - `FluxTelemetry` snapshots now carry the calibrated `FluxOptimizer` score instead of raw memory load; `PressureHigh`/`PressureCritical` and polling intervals use the same boundaries as `evaluatePressure`
+- **`PRESSURE_CRITICAL_MIN`** - `PRESSURE_*_MAX` are exclusive bounds, so `>= PRESSURE_CRITICAL_MAX` (100) made Critical paths unreachable at 95.3. New constant fixes deep clean, predictive clean and AI pressure labels
+- **`diskQueueLength`** - stored as `double` (was truncated to 0 for any queue < 1, making the disk-busy heuristic permanently false)
+- **Config import** - key filters are case-insensitive (matching `QSettings` on Windows), closing a `ProcessRules/...` overwrite bypass
+
 ## [2.53.0] - 2026-09-08
 
 ### Deep Hardening (22 findings, all fixed)

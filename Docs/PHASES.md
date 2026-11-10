@@ -3,7 +3,8 @@
 
 # RAMFlux Development Phases
 
-> **Status v2.52.0**: Phases 1-40 concluídos.
+> **Status v2.53.1**: Phases 1-41 concluídos.
+> - Oitava auditoria (corretude + segurança): privilégio correto para listas de memória (`SeProfileSingleProcessPrivilege`), helper sem zumbi elevado, `isProtectedInstallPath` fail-closed, guarda de processos críticos em QoS/watchdog/UI, pinning de publisher em plugins, score de pressão único (calibrado), `PRESSURE_CRITICAL_MIN`, fila de disco fracionária, filtro case-insensitive no import (v2.53.1)
 > - Sétima auditoria + Fase 1 & 2: off-UI thread (M1/M2), CI blindado, standby inteligente, portable ZIP + CLI `--optimize --json`, timeline + explicabilidade, preditor 60s crítico, protótipo Dedup/NUMA, cert pinning no Helper, pipeline de assinatura (v2.52.0)
 > - Sexta auditoria (segurança & estabilidade): NTAPI accounting, critical-process guards, update URL estrita, IPC mútuo, plugins path fix, PID-reuse/TOCTOU, reversão de estado QoS/GameMode/Mining (v2.51.0)
 > - Quinta auditoria: 30 bugs corrigidos — 2 CRÍTICOS, 8 ALTOS, 12 MÉDIOS, 8 BAIXOS (v2.45.0)

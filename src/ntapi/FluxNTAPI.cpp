@@ -119,14 +119,20 @@ bool isPrivilegeEnabled(const wchar_t* privilegeName) {
 bool clearStandbyList() {
 if(!cacheNtDll())
 return false;
-    ScopedPrivilege lockPriv(SE_LOCK_MEMORY_NAME);
+    // SystemMemoryListInformation / SystemMemoryCompressionInformation /
+    // SystemFileCacheInformation are guarded by SeProfileSingleProcessPrivilege
+    // (SeLockMemoryPrivilege is NOT granted by default and was the wrong one).
+    ScopedPrivilege profilePriv(SE_PROF_SINGLE_PROCESS_NAME);
     struct { DWORD ListCommand; } cmd;    cmd.ListCommand = MemoryListStandby;
     return s_NtSetSystemInformation(SystemMemoryListInformation, &cmd, sizeof(cmd)) == 0;
 }
 bool clearModifiedPageList() {
 if(!cacheNtDll())
 return false;
-    ScopedPrivilege lockPriv(SE_LOCK_MEMORY_NAME);
+    // SystemMemoryListInformation / SystemMemoryCompressionInformation /
+    // SystemFileCacheInformation are guarded by SeProfileSingleProcessPrivilege
+    // (SeLockMemoryPrivilege is NOT granted by default and was the wrong one).
+    ScopedPrivilege profilePriv(SE_PROF_SINGLE_PROCESS_NAME);
     struct { DWORD ListCommand; } cmd;    cmd.ListCommand = MemoryListModified;
     LONG status = s_NtSetSystemInformation(SystemMemoryListInformation, &cmd, sizeof(cmd));
     return status == 0;
@@ -134,7 +140,10 @@ return false;
 bool clearWorkingSet() {
 if(!cacheNtDll())
 return false;
-    ScopedPrivilege lockPriv(SE_LOCK_MEMORY_NAME);
+    // SystemMemoryListInformation / SystemMemoryCompressionInformation /
+    // SystemFileCacheInformation are guarded by SeProfileSingleProcessPrivilege
+    // (SeLockMemoryPrivilege is NOT granted by default and was the wrong one).
+    ScopedPrivilege profilePriv(SE_PROF_SINGLE_PROCESS_NAME);
     struct { DWORD ListCommand; } cmd;    cmd.ListCommand = MemoryListWorkingSet;
     LONG status = s_NtSetSystemInformation(SystemMemoryListInformation, &cmd, sizeof(cmd));
     return status == 0;
@@ -142,7 +151,10 @@ return false;
 bool clearCombinedPageList() {
 if(!cacheNtDll())
 return false;
-    ScopedPrivilege lockPriv(SE_LOCK_MEMORY_NAME);
+    // SystemMemoryListInformation / SystemMemoryCompressionInformation /
+    // SystemFileCacheInformation are guarded by SeProfileSingleProcessPrivilege
+    // (SeLockMemoryPrivilege is NOT granted by default and was the wrong one).
+    ScopedPrivilege profilePriv(SE_PROF_SINGLE_PROCESS_NAME);
     struct { DWORD ListCommand; } cmd;    cmd.ListCommand = MemoryListCombined;
     LONG status = s_NtSetSystemInformation(SystemMemoryListInformation, &cmd, sizeof(cmd));
     return status == 0;
@@ -178,7 +190,10 @@ int getProcessIoPriority(uint32_t pid) {
 bool clearSystemFileCache() {
 if(!cacheNtDll())
 return false;
-    ScopedPrivilege lockPriv(SE_LOCK_MEMORY_NAME);
+    // SystemMemoryListInformation / SystemMemoryCompressionInformation /
+    // SystemFileCacheInformation are guarded by SeProfileSingleProcessPrivilege
+    // (SeLockMemoryPrivilege is NOT granted by default and was the wrong one).
+    ScopedPrivilege profilePriv(SE_PROF_SINGLE_PROCESS_NAME);
     ScopedPrivilege quotaPriv(SE_INCREASE_QUOTA_NAME);
     struct { SIZE_T MinimumWorkingSet; SIZE_T MaximumWorkingSet; } info;    info.MinimumWorkingSet = (SIZE_T)-1;    info.MaximumWorkingSet = (SIZE_T)-1;
     LONG status = s_NtSetSystemInformation(SystemFileCacheInformation, &info, sizeof(info));
@@ -472,7 +487,10 @@ CompressionInfo getCompressionInfo() {
 }
 bool setCompressionEnabled(bool enabled) {
     if(!cacheNtDll()) return false;
-    ScopedPrivilege lockPriv(SE_LOCK_MEMORY_NAME);
+    // SystemMemoryListInformation / SystemMemoryCompressionInformation /
+    // SystemFileCacheInformation are guarded by SeProfileSingleProcessPrivilege
+    // (SeLockMemoryPrivilege is NOT granted by default and was the wrong one).
+    ScopedPrivilege profilePriv(SE_PROF_SINGLE_PROCESS_NAME);
     struct { ULONG EngineState; ULONG EngineFlags; ULONG SwapfileState; ULONG SwapfileFlags; ULONG Threshold; ULONG ThresholdFlags; ULONG StoreState; ULONG StoreFlags; ULONG Reserved[8]; } buf{};
     buf.EngineState = enabled ? 1 : 0;
     buf.EngineFlags = 1;
@@ -1731,7 +1749,10 @@ bool setActivePowerPlan(const GUID& schemeGuid) {
 }
 bool setSystemFileCacheSize(uint64_t minBytes, uint64_t maxBytes) {
     if(!cacheNtDll()) return false;
-    ScopedPrivilege lockPriv(SE_LOCK_MEMORY_NAME);
+    // SystemMemoryListInformation / SystemMemoryCompressionInformation /
+    // SystemFileCacheInformation are guarded by SeProfileSingleProcessPrivilege
+    // (SeLockMemoryPrivilege is NOT granted by default and was the wrong one).
+    ScopedPrivilege profilePriv(SE_PROF_SINGLE_PROCESS_NAME);
     ScopedPrivilege quotaPriv(SE_INCREASE_QUOTA_NAME);
     struct { SIZE_T MinimumWorkingSet; SIZE_T MaximumWorkingSet; } info;
     info.MinimumWorkingSet = static_cast<SIZE_T>(minBytes);

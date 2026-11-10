@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MIT
 // Copyright (C) 2026 RAMFlux Technologies
 #include "ProcessListWidget.h"
 #include <windows.h>
@@ -152,19 +152,26 @@ void ProcessListWidget::onContextMenu(const QPoint& pos) {    int row = m_table-
     connect(copyAct, &QAction::triggered, this, [pid, pname]() {        QApplication::clipboard()->setText(QString("%1 (PID: %2)").arg(pname).arg(pid));    });
     menu.addSeparator();
     auto* trimAct = menu.addAction("Trim Working Set");
-    connect(trimAct, &QAction::triggered, this, [pid]() { QtConcurrent::run([pid](){ NtApi::trimProcessWorkingSet(pid); }); });
+    connect(trimAct, &QAction::triggered, this, [pid]() { (void)QtConcurrent::run([pid](){ NtApi::trimProcessWorkingSet(pid); }); });
     auto* highAct = menu.addAction("Set Priority > High");
-    connect(highAct, &QAction::triggered, this, [pid]() { QtConcurrent::run([pid](){ NtApi::setProcessPriority(pid, HIGH_PRIORITY_CLASS); }); });
+    connect(highAct, &QAction::triggered, this, [pid]() { (void)QtConcurrent::run([pid](){ NtApi::setProcessPriority(pid, HIGH_PRIORITY_CLASS); }); });
     auto* aboveAct = menu.addAction("Set Priority > Above Normal");
-    connect(aboveAct, &QAction::triggered, this, [pid]() { QtConcurrent::run([pid](){ NtApi::setProcessPriority(pid, ABOVE_NORMAL_PRIORITY_CLASS); }); });
+    connect(aboveAct, &QAction::triggered, this, [pid]() { (void)QtConcurrent::run([pid](){ NtApi::setProcessPriority(pid, ABOVE_NORMAL_PRIORITY_CLASS); }); });
     auto* belowAct = menu.addAction("Set Priority > Below Normal");
-    connect(belowAct, &QAction::triggered, this, [pid]() { QtConcurrent::run([pid](){ NtApi::setProcessPriority(pid, BELOW_NORMAL_PRIORITY_CLASS); }); });
+    connect(belowAct, &QAction::triggered, this, [pid]() { (void)QtConcurrent::run([pid](){ NtApi::setProcessPriority(pid, BELOW_NORMAL_PRIORITY_CLASS); }); });
     auto* idleAct = menu.addAction("Set Priority > Idle");
-    connect(idleAct, &QAction::triggered, this, [pid]() { QtConcurrent::run([pid](){ NtApi::setProcessPriority(pid, IDLE_PRIORITY_CLASS); }); });
+    connect(idleAct, &QAction::triggered, this, [pid]() { (void)QtConcurrent::run([pid](){ NtApi::setProcessPriority(pid, IDLE_PRIORITY_CLASS); }); });
     menu.addSeparator();
     auto* killAct = menu.addAction("Terminate Process");
     killAct->setIcon(QApplication::style()->standardIcon(QStyle::SP_MessageBoxCritical));
     connect(killAct, &QAction::triggered, this, [pid, pname, this]() {
+        if(pid <= 4 || pid == static_cast<int>(GetCurrentProcessId())
+            || RAMFlux::ProcessUtils::isKnownCriticalProcess(pname.toStdWString())) {
+            QMessageBox::warning(this, "Terminate Process",
+                QString("Refusing to terminate a critical system process:\n%1 (PID %2).\n\n"
+                        "Terminating it would crash Windows.").arg(pname).arg(pid));
+            return;
+        }
         QString msg = QString("Are you sure you want to terminate %1 (PID %2)?").arg(pname).arg(pid);
         if(QMessageBox::warning(this, "Terminate Process", msg, QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) return;
         HANDLE hProcess = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION, FALSE, static_cast<DWORD>(pid));
@@ -181,5 +188,6 @@ void ProcessListWidget::onContextMenu(const QPoint& pos) {    int row = m_table-
     menu.exec(m_table->viewport()->mapToGlobal(pos)); }
 
 } // namespace RAMFlux::UI
+
 
 

@@ -6,10 +6,13 @@
 #include "process/ProcessCache.h"
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <future>
+#include <mutex>
 #include <system_error>
 #include <thread>
+#include <wincrypt.h>
 #include <wintrust.h>
 #include <softpub.h>
 namespace RAMFlux::Plugins {
@@ -61,6 +64,60 @@ public:
         return true;
     }
 };
+namespace {
+constexpr size_t kThumbSize = 32;
+// SHA-256 of the signer's leaf certificate if 'path' has a valid Authenticode
+// signature; false otherwise.
+bool getSignerThumbprint(const std::wstring& path, uint8_t thumbOut[kThumbSize]) {
+    WINTRUST_FILE_INFO fileInfo{};
+    fileInfo.cbStruct = sizeof(fileInfo);
+    fileInfo.pcwszFilePath = path.c_str();
+    GUID policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    WINTRUST_DATA wd{};
+    wd.cbStruct = sizeof(wd);
+    wd.dwUIChoice = WTD_UI_NONE;
+    wd.fdwRevocationChecks = WTD_REVOKE_NONE;
+    wd.dwUnionChoice = WTD_CHOICE_FILE;
+    wd.pFile = &fileInfo;
+    wd.dwStateAction = WTD_STATEACTION_VERIFY;
+    bool ok = false;
+    PCCERT_CONTEXT signer = nullptr;
+    if(WinVerifyTrust(nullptr, &policy, &wd) == ERROR_SUCCESS) {
+        CRYPT_PROVIDER_DATA const* prov = WTHelperProvDataFromStateData(wd.hWVTStateData);
+        if(prov && prov->csSigners > 0 && prov->pasSigners
+            && prov->pasSigners[0].csCertChain > 0 && prov->pasSigners[0].pasCertChain) {
+            signer = CertDuplicateCertificateContext(
+                prov->pasSigners[0].pasCertChain[0].pCert);
+        }
+    }
+    wd.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust(nullptr, &policy, &wd);
+    if(signer) {
+        DWORD tlen = static_cast<DWORD>(kThumbSize);
+        if(CertGetCertificateContextProperty(signer, CERT_HASH_PROP_ID, thumbOut, &tlen)
+            && tlen == kThumbSize) {
+            ok = true;
+        }
+        CertFreeCertificateContext(signer);
+    }
+    return ok;
+}
+struct SignerPin { bool valid{false}; uint8_t thumb[kThumbSize]{}; };
+// Publisher pinning: plugins must be signed by the SAME certificate as
+// RAMFlux.exe. A valid-but-foreign signature (any third-party or Microsoft
+// signed DLL) is therefore no longer enough to gain in-process execution.
+SignerPin appSignerPin() {
+    static std::once_flag once;
+    static SignerPin pin;
+    std::call_once(once, []() {
+        wchar_t self[MAX_PATH]{};
+        DWORD len = GetModuleFileNameW(nullptr, self, MAX_PATH);
+        if(len > 0 && len < MAX_PATH) pin.valid = getSignerThumbprint(self, pin.thumb);
+    });
+    return pin;
+}
+} // namespace
+
 static std::string exeDir() {
     wchar_t path[MAX_PATH]{};
     DWORD len = GetModuleFileNameW(nullptr, path, MAX_PATH);
@@ -147,6 +204,18 @@ void PluginManager::loadPlugin(const std::string& path) {
             Logger::instance().warn(std::string("[PluginManager] Rejected unsigned/untrusted plugin (WinVerifyTrust=0x")
                 + std::to_string(static_cast<unsigned long>(status)) + "): " + path);
             return;
+        }
+        // Publisher pinning (mirrors the Helper's rule for RAMFlux.exe).
+        SignerPin app = appSignerPin();
+        if(app.valid) {
+            uint8_t pluginThumb[kThumbSize]{};
+            if(!getSignerThumbprint(wpath, pluginThumb)
+                || memcmp(pluginThumb, app.thumb, kThumbSize) != 0) {
+                Logger::instance().warn(std::string("[PluginManager] Rejected plugin signed by a different publisher: ") + path);
+                return;
+            }
+        } else {
+            Logger::instance().warn(std::string("[PluginManager] App binary unsigned (dev build): publisher pinning disabled for ") + path);
         }
     }
     // Resolve the plugin's own co-located dependencies and system DLLs only.

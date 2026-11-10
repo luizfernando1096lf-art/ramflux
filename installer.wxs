@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
-  <Package Name="RAMFlux" Manufacturer="RAMFlux" Version="2.53.0"
+  <Package Name="RAMFlux" Manufacturer="RAMFlux" Version="2.53.1"
            UpgradeCode="7E52A1B3-8C4D-4F2E-9A6B-1C3D5E7F9A0B"
            Compressed="yes" Scope="perMachine">
     <MajorUpgrade DowngradeErrorMessage="A newer version of RAMFlux is already installed." />
@@ -94,11 +94,19 @@
       </Component>
       <Component Id="C_imageformats" Guid="C3D4E5F6-A7B8-9012-CDEF-123456789012" Directory="DIR_imageformats">
         <File Id="F_qgif" Source="E:\projetos\RAMFlux\build2\deploy\imageformats\qgif.dll" />
+        <File Id="F_qicns" Source="E:\projetos\RAMFlux\build2\deploy\imageformats\qicns.dll" />
         <File Id="F_qico" Source="E:\projetos\RAMFlux\build2\deploy\imageformats\qico.dll" />
+        <File Id="F_qjp2" Source="E:\projetos\RAMFlux\build2\deploy\imageformats\qjp2.dll" />
         <File Id="F_qjpeg" Source="E:\projetos\RAMFlux\build2\deploy\imageformats\qjpeg.dll" />
+        <File Id="F_qmng" Source="E:\projetos\RAMFlux\build2\deploy\imageformats\qmng.dll" />
         <File Id="F_qsvg" Source="E:\projetos\RAMFlux\build2\deploy\imageformats\qsvg.dll" />
+        <File Id="F_qtga" Source="E:\projetos\RAMFlux\build2\deploy\imageformats\qtga.dll" />
+        <File Id="F_qtiff" Source="E:\projetos\RAMFlux\build2\deploy\imageformats\qtiff.dll" />
+        <File Id="F_qwbmp" Source="E:\projetos\RAMFlux\build2\deploy\imageformats\qwbmp.dll" />
+        <File Id="F_qwebp" Source="E:\projetos\RAMFlux\build2\deploy\imageformats\qwebp.dll" />
       </Component>
       <Component Id="C_networkinfo" Guid="D4E5F6A7-B8C9-0123-DEF1-234567890123" Directory="DIR_networkinformation">
+        <File Id="F_qglib" Source="E:\projetos\RAMFlux\build2\deploy\networkinformation\qglib.dll" />
         <File Id="F_qnetworklistmgr" Source="E:\projetos\RAMFlux\build2\deploy\networkinformation\qnetworklistmanager.dll" />
       </Component>
       <Component Id="C_platforms" Guid="E5F6A7B8-C9D0-1234-EF12-345678901234" Directory="DIR_platforms">

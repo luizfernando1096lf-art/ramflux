@@ -63,12 +63,14 @@ Pressure scoring and optimization decision engine.
 
 **Calibration (2026-09, scientifically validated):** 5-scenario replication showed genuine emergencies scored ~75 (Critical unreachable). Added `free<0.5GB +20` and `memLoad≥90 +10` → idle 13.9 / normal 33.2 / high 66.3 / critical 95.3 / cache-heavy 36.5, monotonicity in faults confirmed.
 
+**Single source of truth (v2.53.1):** `FluxTelemetry` now stores the calibrated score in `MemorySnapshot::pressureScore` (it previously carried raw `memoryLoad`), and `PRESSURE_HIGH_MAX`/`PRESSURE_NORMAL_MAX` are treated as **exclusive upper bounds** — Critical starts at `PRESSURE_CRITICAL_MIN` (76), so the 95.3 emergency really reaches the Critical path.
+
 ### `src/plugins`
 DLL-based plugin system for user-defined optimization routines.
 
 **Responsibilities:** plugin loading (LoadLibraryExW with restricted search), sandboxed execution (IPluginContext whitelist), timeout enforcement (5s per-plugin), PluginManager IModule integration
 
-**Hardening (v2.52.0):** Authenticode gate (`WinVerifyTrust`, unsigned rejected), no `LOAD_LIBRARY_SEARCH_APPLICATION_DIR`, `exeDir()` fail-closed (no CWD fallback), UAF fix (register-before-wait, membership re-verify, double drain, `m_unloading` flag). Full out-of-process host deferred to v3.0 — see ROADMAP #7.
+**Hardening (v2.52.0 → v2.53.1):** Authenticode gate (`WinVerifyTrust`, unsigned rejected) **plus publisher pinning (plugin signer must equal the signer of `RAMFlux.exe`)**, no `LOAD_LIBRARY_SEARCH_APPLICATION_DIR`, `exeDir()` fail-closed (no CWD fallback), UAF fix (register-before-wait, membership re-verify, double drain, `m_unloading` flag). Full out-of-process host deferred to v3.0 - see ROADMAP #7.
 
 ### `src/power`
 Dynamic power plan management.
@@ -196,7 +198,7 @@ Privileged helper process communication.
 
 **Responsibilities:** IPC with RAMFluxHelper.exe, command dispatch, admin-level operations
 
-**Hardening (v2.52.0):** pipe `nMaxInstances=1` + `S:(ML;;NW;;;HI)` integrity label, remote `QUIT` removed, strict `TRIM:<pid>` parsing (`wcstoul` + critical deny-list), `verifyClient` requires `SecurityImpersonation` token ≥ Medium integrity + auth-failure backoff, minidump `MiniDumpNormal`, client validates server by same-directory, **opportunistic cert pinning** (signer SHA-256 thumbprint; unsigned dev builds stay hash-only). Release signing via `scripts/sign_release.ps1` — see `Docs/SIGNING.md`.
+**Hardening (v2.52.0 → v2.53.1):** pipe `nMaxInstances=1` + `S:(ML;;NW;;;HI)` integrity label, remote `QUIT` removed, strict `TRIM:<pid>` parsing (`wcstoul` + critical deny-list), `verifyClient` requires `SecurityImpersonation` token ≥ Medium integrity + auth-failure backoff, minidump `MiniDumpNormal`, client validates server by same-directory, **opportunistic cert pinning** (signer SHA-256 thumbprint; unsigned dev builds stay hash-only). Missing pipe SD now signals shutdown (no zombie elevated process) and `isProtectedInstallPath` is fail-closed with whole-directory prefix matching. Memory-list commands enable `SeProfileSingleProcessPrivilege` (not `SeLockMemoryPrivilege`) and log the NTSTATUS on failure. Release signing via `scripts/sign_release.ps1` — see `Docs/SIGNING.md`.
 
 ### `src/analyzer`
 Process analysis engine.

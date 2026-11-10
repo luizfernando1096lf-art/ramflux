@@ -386,7 +386,7 @@ void HeuristicEngine::evaluateAndPost(const Telemetry::MemorySnapshot& snap) {
         r.standby.topProcesses);
     r.qos = qosResult;
     r.dedup = dedupResult;
-    if(pred30.predictedPressure >= Constants::PRESSURE_CRITICAL_MAX)
+    if(pred30.predictedPressure >= Constants::PRESSURE_CRITICAL_MIN)
         r.currentPressureLevel = Constants::PressureLevel::Critical;
     else if(pred30.predictedPressure >= Constants::PRESSURE_HIGH_MAX)
         r.currentPressureLevel = Constants::PressureLevel::High;

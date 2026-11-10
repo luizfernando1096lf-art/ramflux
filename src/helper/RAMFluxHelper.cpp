@@ -113,18 +113,33 @@ static PSECURITY_DESCRIPTOR createGlobalMutexSD() {
 }
 
 static bool isProtectedInstallPath(const wchar_t* modulePath) {
+    // Fail-closed: if we cannot resolve the protected roots, we must NOT register
+    // an elevated logon task (that would allow privilege escalation from a
+    // user-writable install directory).
     wchar_t progFiles[MAX_PATH]{};
     wchar_t progFilesX86[MAX_PATH]{};
     wchar_t winDir[MAX_PATH]{};
-    SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILES, nullptr, 0, progFiles);
-    SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILESX86, nullptr, 0, progFilesX86);
-    GetWindowsDirectoryW(winDir, MAX_PATH);
+    bool ok = SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILES, nullptr, 0, progFiles))
+        && SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILESX86, nullptr, 0, progFilesX86))
+        && GetWindowsDirectoryW(winDir, MAX_PATH) > 0;
+    if(!ok || progFiles[0] == L'\0' || progFilesX86[0] == L'\0' || winDir[0] == L'\0')
+        return false;
     auto upcase = [](const std::wstring& s) {
         std::wstring r = s; for(auto& c : r) c = static_cast<wchar_t>(towupper(c)); return r;
     };
+    // Require a whole-directory prefix ("C:\Program Files\" not "C:\Program Files2").
+    auto isUnder = [](const std::wstring& path, const wchar_t* root) {
+        std::wstring prefix = root;
+        if(prefix.empty()) return false;
+        while(!prefix.empty() && (prefix.back() == L'\\' || prefix.back() == L'/')) prefix.pop_back();
+        if(prefix.empty()) return false;
+        prefix += L'\\';
+        return path.size() > prefix.size() && path.compare(0, prefix.size(), prefix) == 0;
+    };
     std::wstring p = upcase(modulePath);
-    return p.find(upcase(std::wstring(progFiles))) == 0 || p.find(upcase(std::wstring(progFilesX86))) == 0
-        || p.find(upcase(std::wstring(winDir))) == 0;
+    return isUnder(p, upcase(std::wstring(progFiles)).c_str())
+        || isUnder(p, upcase(std::wstring(progFilesX86)).c_str())
+        || isUnder(p, upcase(std::wstring(winDir)).c_str());
 }
 static void ensureScheduledTask() {
     SECURITY_ATTRIBUTES sa{};
@@ -208,17 +223,34 @@ static void disablePrivilege(const wchar_t* privName) {
     CloseHandle(hToken);
 }
 
+// SystemMemoryListInformation is guarded by SeProfileSingleProcessPrivilege.
+// SeLockMemoryPrivilege is NOT assigned by default (and is the wrong right),
+// which silently turned every STANDBY/MODIFIED/WORKINGSET request into a no-op.
 static bool memoryListCommand(DWORD cmd) {
-    if(!enablePrivilege(SE_LOCK_MEMORY_NAME)) return false;
+    if(!enablePrivilege(SE_PROF_SINGLE_PROCESS_NAME)) {
+        wchar_t msg[160];
+        StringCchPrintfW(msg, 160,
+            L"RAMFluxHelper: SeProfileSingleProcessPrivilege unavailable (err=%lu)\n",
+            GetLastError());
+        OutputDebugStringW(msg);
+        return false;
+    }
     HMODULE hNt = GetModuleHandleW(L"ntdll.dll");
-    if(!hNt) { disablePrivilege(SE_LOCK_MEMORY_NAME); return false; }
+    if(!hNt) { disablePrivilege(SE_PROF_SINGLE_PROCESS_NAME); return false; }
     auto NtSet = (LONG(NTAPI*)(DWORD, PVOID, ULONG))GetProcAddress(hNt, "NtSetSystemInformation");
-    if(!NtSet) { disablePrivilege(SE_LOCK_MEMORY_NAME); return false; }
+    if(!NtSet) { disablePrivilege(SE_PROF_SINGLE_PROCESS_NAME); return false; }
     struct { DWORD ListCommand; } c;
     c.ListCommand = cmd;
-    BOOL ok = NtSet(0x50, &c, sizeof(c)) == 0;
-    disablePrivilege(SE_LOCK_MEMORY_NAME);
-    return ok;
+    LONG status = NtSet(0x50, &c, sizeof(c));
+    disablePrivilege(SE_PROF_SINGLE_PROCESS_NAME);
+    if(status != 0) {
+        wchar_t msg[160];
+        StringCchPrintfW(msg, 160,
+            L"RAMFluxHelper: NtSetSystemInformation(0x50, %lu) failed: 0x%08lX\n",
+            (unsigned long)cmd, (unsigned long)status);
+        OutputDebugStringW(msg);
+    }
+    return status == 0;
 }
 
 static bool clearStandbyList()      { return memoryListCommand(0x03); }
@@ -433,7 +465,11 @@ static bool verifyClient(HANDLE hPipe) {
 static DWORD WINAPI pipeThread(LPVOID) {
     PSECURITY_DESCRIPTOR sd = createPipeSecurity();
     if(!sd) {
-        // Fail closed: never expose an unsecured pipe.
+        // Fail closed: never expose an unsecured pipe. Signal the main thread so
+        // the elevated process exits instead of lingering as a zombie holding
+        // the singleton mutex (availability + least privilege).
+        OutputDebugStringW(L"RAMFluxHelper: pipe security descriptor failed, exiting.\n");
+        if(g_stopEvent) SetEvent(g_stopEvent);
         return 1;
     }
     SECURITY_ATTRIBUTES sa;
@@ -456,7 +492,11 @@ static DWORD WINAPI pipeThread(LPVOID) {
             DWORD err = GetLastError();
             if(err == ERROR_IO_PENDING) {
                 if(WaitForSingleObject(connOv.hEvent, 5000) == WAIT_TIMEOUT) {
-                    CancelIo(hPipe); CloseHandle(connOv.hEvent); CloseHandle(hPipe); continue;
+                    // Cancel and wait for completion before the stack OVERLAPPED dies.
+                    CancelIoEx(hPipe, &connOv);
+                    DWORD cancelled = 0;
+                    GetOverlappedResult(hPipe, &connOv, &cancelled, TRUE);
+                    CloseHandle(connOv.hEvent); CloseHandle(hPipe); continue;
                 }
                 DWORD dummy = 0;
                 if(!GetOverlappedResult(hPipe, &connOv, &dummy, FALSE)) {
@@ -488,13 +528,19 @@ static DWORD WINAPI pipeThread(LPVOID) {
         BOOL readOk = ReadFile(hPipe, buf, sizeof(buf) - sizeof(wchar_t), &bytesRead, &ov);
         if(!readOk && GetLastError() == ERROR_IO_PENDING) {
             if(WaitForSingleObject(ov.hEvent, 5000) == WAIT_TIMEOUT) {
-                CancelIo(hPipe);
+                CancelIoEx(hPipe, &ov);
+                DWORD cancelled = 0;
+                GetOverlappedResult(hPipe, &ov, &cancelled, TRUE);
                 CloseHandle(ov.hEvent);
                 DisconnectNamedPipe(hPipe); CloseHandle(hPipe);
                 continue;
             }
-            if(!GetOverlappedResult(hPipe, &ov, &bytesRead, FALSE))
+            if(!GetOverlappedResult(hPipe, &ov, &bytesRead, FALSE)) {
+                CancelIoEx(hPipe, &ov);
+                DWORD cancelled = 0;
+                GetOverlappedResult(hPipe, &ov, &cancelled, TRUE);
                 readOk = FALSE;
+            }
         }
         CloseHandle(ov.hEvent);
         if(readOk && bytesRead > 0) {

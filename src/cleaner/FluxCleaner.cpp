@@ -356,7 +356,7 @@ bool FluxCleaner::adaptiveClean(const Telemetry::MemorySnapshot& snap) {
 if(!canClean())
 return false;
     trimColdPages();
-    if(snap.pressureScore >= Constants::PRESSURE_CRITICAL_MAX) {        Logger::instance().info("[FluxCleaner] Pressure CRITICAL, performing deep clean");
+    if(snap.pressureScore >= static_cast<uint64_t>(Constants::PRESSURE_CRITICAL_MIN)) {        Logger::instance().info("[FluxCleaner] Pressure CRITICAL, performing deep clean");
     return deepClean();    }
     if(snap.pressureScore >= Constants::PRESSURE_HIGH_MAX) {        Logger::instance().info("[FluxCleaner] Pressure >= High, quick cleaning");
     return quickClean();    }

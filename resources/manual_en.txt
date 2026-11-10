@@ -1,7 +1,7 @@
 ==============================
         RAMFlux - User Manual
 ==============================
-Version 2.53.0
+Version 2.53.1
 
 TABLE OF CONTENTS
 1. Introduction
@@ -747,6 +747,17 @@ Security, Thread Safety & Correctness Audit v4 (v2.44.1):
 - LOW: helper privilege now disabled on error paths
 - LOW: ConfigIO — double-to-uint64 casts guarded against
   negative values
+
+Version 2.53.1 — Audit Fixes (correctness + security):
+- Fixed the privilege used to clear standby/modified/working-set lists
+  (SeProfileSingleProcessPrivilege; cleaning was silently a no-op)
+- Helper no longer lingers as an elevated zombie; elevated logon task is
+  fail-closed outside protected install directories
+- Critical processes (lsass/csrss/winlogon/svchost) are never killed or
+  restarted by QoS, watchdog rules or the process menu
+- Plugins must be signed by the same publisher as RAMFlux.exe
+- Single calibrated pressure score across UI, CLI and thresholds
+- Overlapped I/O cancellation hardened; disk queue keeps decimals
 
 Version 2.53.0 — Deep Hardening + Scientific Validation:
 - Helper cert pinning (opportunistic signer thumbprint, defeats hash-repin)

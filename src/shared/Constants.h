@@ -6,7 +6,7 @@
 #include <vector>
 namespace RAMFlux::Constants {
 inline constexpr const char* APP_NAME = "RAMFlux";
-inline constexpr const char* APP_VERSION = "2.53.0";
+inline constexpr const char* APP_VERSION = "2.53.1";
 inline constexpr const char* APP_AUTHOR = "RAMFlux Team";
 inline constexpr int POLLING_INTERVAL_MS = 10000;
 inline constexpr int UI_UPDATE_INTERVAL_MS = 1000;
@@ -19,6 +19,8 @@ inline constexpr uint64_t BYTES_TO_GB = 1024 * 1024 * 1024;
 inline constexpr int PRESSURE_IDLE_MAX = 25;
 inline constexpr int PRESSURE_NORMAL_MAX = 50;
 inline constexpr int PRESSURE_HIGH_MAX = 75;
+// PRESSURE_*_MAX are exclusive upper bounds: Critical starts right above High.
+inline constexpr int PRESSURE_CRITICAL_MIN = PRESSURE_HIGH_MAX + 1;
 inline constexpr int PRESSURE_CRITICAL_MAX = 100;
 inline constexpr int CLEANER_COOLDOWN_MS = 30000;
 inline constexpr int OPTIMIZER_INTERVAL_MS = 5000;

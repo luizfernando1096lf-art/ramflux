@@ -77,7 +77,10 @@ static bool sendRaw(const wchar_t* cmd) {
     if(!writeOk && GetLastError() == ERROR_IO_PENDING) {
         DWORD wait = WaitForSingleObject(writeOv.hEvent, 5000);
         if(wait == WAIT_TIMEOUT) {
-            CancelIo(hPipe);
+            // Cancel and drain before the stack OVERLAPPED goes out of scope.
+            CancelIoEx(hPipe, &writeOv);
+            DWORD cancelled = 0;
+            GetOverlappedResult(hPipe, &writeOv, &cancelled, TRUE);
             s_lastError = "Write timeout";
             CloseHandle(writeOv.hEvent);
             CloseHandle(hPipe);
@@ -105,13 +108,18 @@ static bool sendRaw(const wchar_t* cmd) {
     if(!ok && GetLastError() == ERROR_IO_PENDING) {
         DWORD wait = WaitForSingleObject(ov.hEvent, 5000);
         if(wait == WAIT_TIMEOUT) {
-            CancelIo(hPipe);
+            CancelIoEx(hPipe, &ov);
+            DWORD cancelled = 0;
+            GetOverlappedResult(hPipe, &ov, &cancelled, TRUE);
             s_lastError = "Response timeout";
             CloseHandle(ov.hEvent);
             CloseHandle(hPipe);
             return false;
         }
         if(!GetOverlappedResult(hPipe, &ov, &bytesRead, FALSE)) {
+            CancelIoEx(hPipe, &ov);
+            DWORD cancelled = 0;
+            GetOverlappedResult(hPipe, &ov, &cancelled, TRUE);
             s_lastError = "Overlapped result failed";
             CloseHandle(ov.hEvent);
             CloseHandle(hPipe);

@@ -1,7 +1,7 @@
 ==============================
         RAMFlux - Manual do Usuário
 ==============================
-Versão 2.53.0
+Versão 2.53.1
 
 ÍNDICE
 1. Introdução
@@ -752,6 +752,17 @@ Auditoria Segurança, Thread Safety & Corretude v4 (v2.44.1):
   de erro
 - BAIXO: ConfigIO — casts double-para-uint64 protegidos
   contra valores negativos
+
+Versão 2.53.1 — Correções da Auditoria (corretude + segurança):
+- Corrigido o privilégio usado para limpar standby/modified/working set
+  (SeProfileSingleProcessPrivilege; a limpeza era silenciosamente inócua)
+- Helper não fica mais como zumbi elevado; tarefa de logon elevada é
+  fail-closed fora de diretórios protegidos
+- Processos críticos (lsass/csrss/winlogon/svchost) nunca são encerrados
+  ou reiniciados por QoS, regras de watchdog ou pelo menu de processos
+- Plugins precisam ser assinados pelo mesmo publisher do RAMFlux.exe
+- Score de pressão único e calibrado em UI, CLI e limiares
+- Cancelamento de I/O sobreposto endurecido; fila de disco com decimais
 
 Versão 2.53.0 — Hardening Profundo + Validação Científica:
 - Cert pinning no Helper (thumbprint oportunista, derrota hash-repin)
