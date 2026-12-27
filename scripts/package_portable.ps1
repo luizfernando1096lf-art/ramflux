@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "2.53.1",
+    [string]$Version = "2.54.0",
     [string]$DeployDir = "build2/deploy",
     [string]$OutFile = ""
 )

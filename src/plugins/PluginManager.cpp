@@ -58,9 +58,12 @@ public:
         const auto& e = entries[index];
         pid = e.pid;
         workingSet = e.workingSet;
+        if(name && nameSize > 0) name[0] = '\0';
+        if(e.name.empty()) return true;
+        if(!name || nameSize == 0) return false;
         int len = WideCharToMultiByte(CP_UTF8, 0, e.name.c_str(),
             -1, name, static_cast<int>(nameSize), nullptr, nullptr);
-        if(len <= 0 && !e.name.empty()) return false;
+        if(len <= 0) return false;
         return true;
     }
 };
@@ -169,7 +172,11 @@ void PluginManager::loadPlugin(const std::string& path) {
     // Require the path to be exactly dirStr followed by a path separator to avoid the
     // "C:\app\plugins2\evil.dll" prefix-match bypass.
     auto pluginDirCanon = std::filesystem::canonical(m_pluginDir, ec);
-    if(!ec) {
+    if(ec) {
+        Logger::instance().warn(std::string("[PluginManager] Rejected: cannot canonicalize plugin dir"));
+        return;
+    }
+    {
         auto canStr = canonical.string();
         auto dirStr = pluginDirCanon.string();
         if(canStr.size() < dirStr.size() + 1 ||
@@ -326,7 +333,7 @@ void PluginManager::executeAll() {
     {
         std::lock_guard<std::mutex> lk(m_pendingMtx);
         m_pending.erase(std::remove_if(m_pending.begin(), m_pending.end(),
-            [](std::future<void>& f) {
+            [](std::shared_future<void>& f) {
                 return !f.valid() || f.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready;
             }), m_pending.end());
     }
@@ -337,36 +344,30 @@ void PluginManager::executeAll() {
     }
     for(auto& p : snapshot) {
         try {
-            // Re-verify membership under lock: unloadAll may have freed this
-            // module between the snapshot copy and now.
+            std::shared_future<void> waitFut;
             {
+                // Verify membership, launch and register the pending task atomically
+                // with respect to unloadAll's module destruction/FreeLibrary.
                 std::lock_guard<std::mutex> lk(m_pluginsMutex);
+                if(m_unloading.load()) continue;
                 bool stillLoaded = false;
                 for(auto& q : m_plugins) {
                     if(q.instance == p.instance && q.dll == p.dll) { stillLoaded = true; break; }
                 }
-                if(!stillLoaded || m_unloading.load()) continue;
+                if(!stillLoaded) continue;
+                waitFut = std::async(std::launch::async, [inst = p.instance]() {
+                    try { inst->execute(); } catch(...) {}
+                }).share();
+                std::lock_guard<std::mutex> plk(m_pendingMtx);
+                m_pending.push_back(waitFut);
             }
             auto start = std::chrono::steady_clock::now();
-            auto fut = std::async(std::launch::async, [inst = p.instance]() {
-                try { inst->execute(); } catch(...) {}
-            });
-            // Register BEFORE waiting so unloadAll's drain always joins
-            // in-flight executions before FreeLibrary (UAF fix).
-            {
-                std::lock_guard<std::mutex> lk(m_pendingMtx);
-                m_pending.push_back(std::move(fut));
-            }
-            std::future_status st;
-            {
-                std::lock_guard<std::mutex> lk(m_pendingMtx);
-                st = m_pending.back().wait_for(std::chrono::milliseconds(PLUGIN_TIMEOUT_MS));
-            }
+            auto st = waitFut.wait_for(std::chrono::milliseconds(PLUGIN_TIMEOUT_MS));
             if(st == std::future_status::timeout) {
                 Logger::instance().warn(std::string("[PluginManager] Plugin '")
                     + p.info.name + "' exceeded " + std::to_string(PLUGIN_TIMEOUT_MS) + "ms timeout");
             }
-            // Handed off: the future stays in m_pending until reaped or unloadAll.
+            // Handed off: the shared future stays in m_pending until reaped or unloadAll.
             auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - start).count();
             if(elapsed > PLUGIN_WARN_MS) {
@@ -384,9 +385,11 @@ void PluginManager::executeAll() {
 }
 
 int PluginManager::pluginCount() const {
+    std::lock_guard<std::mutex> lk(m_pluginsMutex);
     return static_cast<int>(m_plugins.size());
 }
-const std::vector<LoadedPlugin>& PluginManager::plugins() const {
+std::vector<LoadedPlugin> PluginManager::plugins() const {
+    std::lock_guard<std::mutex> lk(m_pluginsMutex);
     return m_plugins;
 }
 void PluginManager::setEnabled(bool enabled) { m_enabled = enabled; }

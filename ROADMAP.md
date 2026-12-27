@@ -1,61 +1,72 @@
 # RAMFlux Roadmap — Rumo ao Melhor Orquestrador de Memória do Windows
 
 > Visão: ser o `Process Lasso + RAMMap + ISLC` em um só, mas inteligente, seguro e comprovadamente eficaz.
+>
+> **Status: v2.54.0 (dez/2026)** — checkboxes atualizados contra o código real; itens parciais estão anotados.
 
 ## Matriz Esforço x Impacto
 
-| Ideia | Impacto | Esforço | Fase |
-|-------|---------|---------|------|
-| CI: windeployqt + teste MSI em VM limpa | Alto (evita bug Brotli) | Baixo | 2.52 |
-| Portable ZIP + CLI `--json` | Alto | Baixo | 2.52 |
-| Off-UI thread (M1/M2) | Alto (fim dos travamentos) | Médio | 2.52 |
-| Standby por prioridade (não só limpar) | Muito Alto | Médio | 2.52 |
-| Reversão transacional + teste de caos | Alto | Médio | 2.52 |
-| Timeline de memória + explicabilidade | Alto | Médio | 2.53 |
-| HeuristicEngine preditivo (60s) | Muito Alto | Alto | 2.53 |
-| Perfis auto-aprendidos por exe | Muito Alto | Alto | 2.53 |
-| Métrica "MB sem hard faults" | Alto | Baixo | 2.53 |
-| Dedup COW real | Muito Alto | Muito Alto | 3.0 |
-| NUMA/cache-aware dinâmico | Alto | Alto | 3.0 |
-| WSL2/vmmem + VRAM orchestration | Médio | Médio | 3.0 |
+| Ideia | Impacto | Esforço | Fase | Status |
+|-------|---------|---------|------|--------|
+| CI: windeployqt + teste MSI em VM limpa | Alto (evita bug Brotli) | Baixo | 2.52 | Parcial (build + MSI + ZIP + smoke CLI) |
+| Portable ZIP + CLI `--json` | Alto | Baixo | 2.52 | Feito |
+| Off-UI thread (M1/M2) | Alto (fim dos travamentos) | Médio | 2.52 | Feito |
+| Standby por prioridade (não só limpar) | Muito Alto | Médio | 2.52 | Parcial (low-priority purge + IO-aware) |
+| Reversão transacional + teste de caos | Alto | Médio | 2.52 | Reversão feita; teste de caos pendente |
+| Timeline de memória + explicabilidade | Alto | Médio | 2.53 | Feito |
+| HeuristicEngine preditivo (60s) | Muito Alto | Alto | 2.53 | Feito |
+| Perfis auto-aprendidos por exe | Muito Alto | Alto | 2.53 | Pendente |
+| Métrica "MB sem hard faults" | Alto | Baixo | 2.53 | Parcial (percentuais; faltam deltas absolutos) |
+| Dedup COW real | Muito Alto | Muito Alto | 3.0 | Pendente (apenas scanner/protótipo) |
+| NUMA/cache-aware dinâmico | Alto | Alto | 3.0 | Parcial (rebalance por node; sem LLC/thread affinity) |
+| WSL2/vmmem + VRAM orchestration | Médio | Médio | 3.0 | Pendente |
+| Testes automatizados + CI executando | Alto | Médio | 2.54 | Pendente |
 
 ---
 
-## Fase 1 — v2.52 Fundação Sólida (2-3 semanas)
+## Fase 1 — v2.52 Fundação Sólida (concluída em grande parte)
 
 ### 1. Confiabilidade Primeiro
-- [ ] **CI blindado:** `windeployqt6` no `build2` + `gh actions` que instala MSI em `windows-latest` limpo e roda `RAMFlux.exe --benchmark`
-- [ ] **Reversão 100%:** teste de caos — matar processo no meio de `applyGameOptimizations` e garantir restore. Fuzz em `MemoryQoS`
-- [ ] **Off-UI thread:** mover `NtApi::getPhysicalMemoryBreakdown/getCompressionStoreInfo` para `QThreadPool`, UI só consome `MemorySnapshot` via `EventBus`
+- [ ] **CI blindado:** `windeployqt6` + MSI + portable ZIP + smoke CLI (`--report`, `--status`, `--config`, `--profile`, `--export`) já rodam no CI; falta instalar o MSI em `windows-latest` limpo e rodar `RAMFlux.exe --benchmark` (job noturno)
+- [ ] **Reversão 100%:** teste de caos — matar processo no meio de `applyGameOptimizations` e garantir restore. Fuzz em `MemoryQoS` (reversão transacional já implementada; falta teste automatizado)
+- [x] **Off-UI thread:** coleta em `FluxTelemetry`/`MemoryCollector` fora da UI; UI consome `MemorySnapshot` via `EventBus`/`QtConcurrent` + `QFutureWatcher`
 
 ### 2. Orquestração Inteligente (não burra)
-- [ ] **Standby inteligente:** trocar `clearStandbyList()` cego por `NtSetSystemInformation(SystemMemoryListInformation)` com prioridades 0-7. Manter cache quente.
-- [ ] **OfferVirtualMemory:** para processos com `coldPageBytes > 30%`, usar `OfferVirtualMemory` ao invés de `EmptyWorkingSet` — sem page fault na volta.
+- [ ] **Standby inteligente por prioridade 0-7:** `selectiveStandbyClean`/`intelligentStandbyClean` usam purge padrão/low-priority (comando 5) + heurística de pressão/standby; falta diferenciar prioridades 0-7
+- [ ] **OfferVirtualMemory:** para processos com `coldPageBytes > 30%`, usar `OfferVirtualMemory` ao invés de `EmptyWorkingSet` — sem page fault na volta (`trimColdPages` já mede `coldPageBytes`/`coldPageRatio`)
 
 ### 3. Distribuição
-- [ ] **Portable ZIP:** `build2/deploy` zipado + `RAMFluxHelper` opcional
-- [ ] **CLI headless:** `RAMFlux.exe --optimize --json --once` para servidores/scripts
+- [x] **Portable ZIP:** `scripts/package_portable.ps1` + `build2/deploy` zipado
+- [x] **CLI headless:** `RAMFlux.exe --optimize --json --once`, `--report --json`, `--status --json`, `--profile`, `--config show/set`, `--export <arquivo>`, `--benchmark --json`
 
 ---
 
-## Fase 2 — v2.53 Inteligência (4-6 semanas)
+## Fase 2 — v2.53 Inteligência (concluída em grande parte)
 
-- [ ] **Timeline:** gráfico empilhado `standby/modified/compressed/free` + marcadores "Jogo X detectado → cache 512MB"
-- [ ] **Explicabilidade:** `Pressão 78% → Chrome 2.1GB standby + 120 faults/s`
-- [ ] **Métrica honesta:** `BenchmarkRunner` reporta `hardFaultsDelta` e `standbyReclaimed`. Provar que não é placebo.
-- [ ] **HeuristicEngine preditivo:** regressão linear em `faultTrend + standbyGB` → prever pressão 60s, agir antes
+- [x] **Timeline:** `HistoryChart` com múltiplas séries (load/pressure/overlay) + marcadores `GAME`/`MINER` + label explicativo
+- [x] **Explicabilidade:** `m_explainLabel` ("Pressão X% ..." + previsão 60s)
+- [ ] **Métrica honesta:** `BenchmarkRunner` reporta `hardFaultChangePct`, `standbyReductionPct`, `totalBytesRecovered`, `efficiencyScore`; faltam `hardFaultsDelta` e `standbyReclaimed` absolutos
+- [x] **HeuristicEngine preditivo:** regressão linear em `faultTrend + standbyGB` → prever pressão 60s, agir antes (`PressurePredicted`)
 - [ ] **Perfis auto-aprendidos:** se `exe` tem `avgWorkingSet > 1GB` e `peak > 2GB` em 3 execuções, auto-criar regra `PAGE_PRIORITY_LOW` para background
+- [x] **Persistência QoS + regras:** regras de QoS persistidas em `QSettings` (`qosRules`/`qosEnabled`), com UI de adicionar/remover/limpar e export/import no `ConfigIO`
 
 ---
 
 ## Fase 3 — v3.0 Domínio (2-3 meses)
 
-- [ ] **Dedup COW:** `VirtualAlloc2` + `MEM_WRITE_WATCH` + hash FNV — único no Windows consumer
-- [ ] **NUMA dinâmico:** migrar threads com `SetThreadGroupAffinity` baseado em `LLC miss` via `NtQuerySystemInformation`
+- [ ] **Dedup COW:** `VirtualAlloc2` + `MEM_WRITE_WATCH` + hash FNV — único no Windows consumer (hoje `MemoryDedup::tryOfferDuplicates` é protótipo que apenas registra)
+- [ ] **NUMA dinâmico:** migrar threads com `SetThreadGroupAffinity` baseado em `LLC miss` via `NtQuerySystemInformation` (hoje `balanceNumaIfNeeded` só rebalanceia por node)
 - [ ] **VRAM + WSL2:** `getVideoMemoryInfo()` já existe — orquestrar `vmmem` e VRAM juntos. Limitar `WSL2` via `.wslconfig` dinâmico
-- [ ] **Marketplace de regras:** export/import de `ProcessRules` + comunidade
+- [x] **Export/import de regras:** `ProcessRules` + QoS em JSON (`ConfigIO::exportToFile`/`importFromFile`, menu File > Export/Import)
+- [ ] **Marketplace de regras:** pacotes assinados + compartilhamento pela comunidade
 
 ---
+
+## Próximos lotes (evoluções)
+
+- [x] **Lote 1 (v2.54.0):** single-instance da GUI, persistência + UI de regras QoS, `aiHeuristics` aplicado ao engine, CLI (`--status`, `--profile`, `--config`, `--export`, `--benchmark --json`), docs/licença sincronizadas, smoke CLI no CI
+- [ ] **Lote 2:** testes automatizados + CI executando; honestidade do dedup (scanner vs dedup real); métricas absolutas do benchmark; `--benchmark` noturno
+- [ ] **Lote 3:** perfis auto-aprendidos por exe, i18n (`translations/`), SDK de plugins com exemplo, standby por prioridade 0-7
 
 ## Como medir sucesso
 

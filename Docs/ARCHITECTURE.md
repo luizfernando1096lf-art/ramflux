@@ -126,6 +126,7 @@ Adaptive heuristics layer.
 - lightweight heuristics only
 - no heavy AI inference
 - predictions influence Optimizer, not Scheduler directly (PreemptiveConfidence)
+- `setEnabled(false)` (persisted as `aiHeuristics`, applied at startup in `MainWindow::loadSavedSettings`) skips `feedSnapshot`/`balanceNumaIfNeeded`/`adjustModuleParams` while keeping `m_qos.enforce(snap)` active
 
 ### `src/ntapi`
 Windows NTAPI abstraction layer.
@@ -172,7 +173,7 @@ Configuration I/O and update management.
 
 **Responsibilities:** config import/export (QSettings), version update checking
 
-**Key Components:** ConfigIO (import/export rules/profiles), UpdateChecker (GitHub release polling)
+**Key Components:** ConfigIO (import/export rules, profiles, QoS rules + enabled flag, and settings; internal keys `processRules*`/`qos*` are excluded from the generic settings map), UpdateChecker (GitHub release polling)
 
 ### `src/leakhunter`
 Memory leak detection platform.
@@ -218,7 +219,9 @@ Profile management system.
 ### `src/qos`
 Per-process memory Quality of Service (SLA enforcement).
 
-**Responsibilities:** memory SLA rules (min/max working set, commit caps, page/IO priority, efficiency mode), automatic enforcement via Job Objects and NTAPI priority APIs, violation tracking, wildcard pattern matching
+**Responsibilities:** memory SLA rules (min/max working set, commit caps, page/IO priority, efficiency mode), automatic enforcement via Job Objects and NTAPI priority APIs, violation tracking, wildcard pattern matching, persistent rules (`QSettings` keys `qosRules` JSON + `qosEnabled`), rule management UI (Add/Remove/Clear) and JSON export/import via `ConfigIO`
+
+**Independence (v2.54.0):** `HeuristicEngine::analysisLoop` gates heuristics (`feedSnapshot`, NUMA balancing, auto-tuning) behind `aiHeuristics`, but `MemoryQoS::enforce(snap)` runs on its own `QosWidget` toggle even when heuristics are disabled.
 
 ### `src/rules`
 Process rules engine and watchdog.
@@ -230,6 +233,12 @@ Process rules engine and watchdog.
 ## Threading Model
 
 **Main thread:** UI only
+
+## CLI & Single-Instance (v2.54.0)
+
+- `src/main.cpp` parses all CLI flags before `QApplication`; one-shot commands (`--report`, `--status`, `--config`, `--profile`, `--export`, `--clean`, `--optimize`, `--benchmark`) exit after printing their output. JSON goes to `stdout`, logs to `RAMFlux.log`.
+- GUI mode (no one-shot flag) acquires a per-user single-instance lock via `QLocalServer` named `RAMFlux-UI-<USERNAME>`; a second process sends `show` and exits `0`, while the primary instance runs `showNormal()`/`raise()`/`activateWindow()`.
+- `--config set` allowlists boolean/integer settings plus `profile`/`profileIndex` and clamps ranges; invalid input exits `2`. `--export` writes the `ConfigIO` JSON document (settings, process rules, QoS rules).
 
 **Worker threads:** telemetry, analytics, safe optimization tasks, EventBus dispatch
 

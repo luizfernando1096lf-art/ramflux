@@ -105,9 +105,10 @@ static bool getSignerThumbprint(const wchar_t* path, uint8_t thumbOut[CERT_THUMB
 static PSECURITY_DESCRIPTOR createGlobalMutexSD() {
     // Allow SYSTEM/Administrators full control, and Everyone SYNCHRONIZE so that
     // non-elevated clients can detect the helper (OpenMutex(SYNCHRONIZE)) without being able to modify it.
+    // Mandatory label Medium (NW) lets medium-integrity clients synchronize while blocking Low IL.
     PSECURITY_DESCRIPTOR sd = nullptr;
     if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x100000;;;WD)", SDDL_REVISION_1, &sd, nullptr))
+        L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x100000;;;WD)S:(ML;;NW;;;ME)", SDDL_REVISION_1, &sd, nullptr))
         return nullptr;
     return sd;
 }
@@ -253,22 +254,54 @@ static bool memoryListCommand(DWORD cmd) {
     return status == 0;
 }
 
-static bool clearStandbyList()      { return memoryListCommand(0x03); }
-static bool clearModifiedPageList()  { return memoryListCommand(0x04); }
-static bool clearWorkingSet()        { return memoryListCommand(0x01); }
-static bool clearCombinedPageList()  { return memoryListCommand(0x05); }
+// SYSTEM_MEMORY_LIST_COMMAND values:
+//   0x02 EmptyWorkingSets, 0x03 FlushModifiedList, 0x04 PurgeStandbyList.
+static bool clearStandbyList()      { return memoryListCommand(0x04); }
+static bool clearModifiedPageList() { return memoryListCommand(0x03); }
+static bool clearWorkingSet()       { return memoryListCommand(0x02); }
+static bool clearCombinedPageList() {
+    // Combined = flush modified (3) then purge standby (4).
+    if(!clearModifiedPageList()) return false;
+    return clearStandbyList();
+}
 
+// SYSTEM_FILECACHE_INFORMATION (64 bytes x64) under SystemFileCacheInformation (0x15).
+struct HelperFileCacheInfo {
+    SIZE_T CurrentSize;
+    SIZE_T PeakSize;
+    ULONG PageFaultCount;
+    SIZE_T MinimumWorkingSet;
+    SIZE_T MaximumWorkingSet;
+    SIZE_T CurrentSizeIncludingTransitionInPages;
+    SIZE_T PeakSizeIncludingTransitionInPages;
+    ULONG TransitionRePurposeCount;
+    ULONG Flags;
+};
+static_assert(sizeof(HelperFileCacheInfo) == 64, "SYSTEM_FILECACHE_INFORMATION size mismatch");
 static bool clearSystemFileCache() {
-    if(!enablePrivilege(SE_INCREASE_QUOTA_NAME)) return false;
+    if(!enablePrivilege(SE_PROF_SINGLE_PROCESS_NAME)) return false;
+    if(!enablePrivilege(SE_INCREASE_QUOTA_NAME)) {
+        disablePrivilege(SE_PROF_SINGLE_PROCESS_NAME);
+        return false;
+    }
     HMODULE hNt = GetModuleHandleW(L"ntdll.dll");
-    if(!hNt) { disablePrivilege(SE_INCREASE_QUOTA_NAME); return false; }
+    if(!hNt) {
+        disablePrivilege(SE_INCREASE_QUOTA_NAME);
+        disablePrivilege(SE_PROF_SINGLE_PROCESS_NAME);
+        return false;
+    }
     auto NtSet = (LONG(NTAPI*)(DWORD, PVOID, ULONG))GetProcAddress(hNt, "NtSetSystemInformation");
-    if(!NtSet) { disablePrivilege(SE_INCREASE_QUOTA_NAME); return false; }
-    struct { SIZE_T MinWS; SIZE_T MaxWS; } info;
-    info.MinWS = (SIZE_T)-1;
-    info.MaxWS = (SIZE_T)-1;
-    BOOL ok = NtSet(0x53, &info, sizeof(info)) == 0;
+    if(!NtSet) {
+        disablePrivilege(SE_INCREASE_QUOTA_NAME);
+        disablePrivilege(SE_PROF_SINGLE_PROCESS_NAME);
+        return false;
+    }
+    HelperFileCacheInfo info{};
+    info.MinimumWorkingSet = (SIZE_T)-1;
+    info.MaximumWorkingSet = (SIZE_T)-1;
+    BOOL ok = NtSet(0x15, &info, sizeof(info)) == 0;
     disablePrivilege(SE_INCREASE_QUOTA_NAME);
+    disablePrivilege(SE_PROF_SINGLE_PROCESS_NAME);
     return ok;
 }
 
@@ -330,6 +363,8 @@ static void processCommand(HANDLE hPipe, const wchar_t* cmd) {
         sendResponse(hPipe, clearWorkingSet() ? L"OK\n" : L"FAIL\n");
     } else if(wcscmp(cmd, L"COMBINED") == 0) {
         sendResponse(hPipe, clearCombinedPageList() ? L"OK\n" : L"FAIL\n");
+    } else if(wcscmp(cmd, L"DEFRAG") == 0) {
+        sendResponse(hPipe, clearCombinedPageList() ? L"OK\n" : L"FAIL\n");
     } else if(wcscmp(cmd, L"FILECACHE") == 0) {
         sendResponse(hPipe, clearSystemFileCache() ? L"OK\n" : L"FAIL\n");
     } else if(wcscmp(cmd, L"TRIMALL") == 0) {
@@ -363,7 +398,9 @@ static PSECURITY_DESCRIPTOR createPipeSecurity() {
                     if(GetTokenInformation(hToken, TokenUser, tokenUser, size, &size)) {
                         LPWSTR sidStr = nullptr;
                         if(ConvertSidToStringSidW(tokenUser->User.Sid, &sidStr)) {
-                            StringCchPrintfW(s_daclStr, 256, L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;%s)S:(ML;;NW;;;HI)", sidStr);
+                            HRESULT hr = StringCchPrintfW(s_daclStr, 256,
+                                L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;%s)S:(ML;;NW;;;ME)", sidStr);
+                            if(FAILED(hr)) s_daclStr[0] = L'\0';
                             LocalFree(sidStr);
                         }
                     }
@@ -373,7 +410,7 @@ static PSECURITY_DESCRIPTOR createPipeSecurity() {
             CloseHandle(hToken);
         }
         if(s_daclStr[0] == L'\0')
-            StringCchCopyW(s_daclStr, 256, L"D:(A;;GA;;;SY)(A;;GA;;;BA)S:(ML;;NW;;;HI)");
+            StringCchCopyW(s_daclStr, 256, L"D:(A;;GA;;;SY)(A;;GA;;;BA)S:(ML;;NW;;;ME)");
     }
     PSECURITY_DESCRIPTOR sd = nullptr;
     if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -481,7 +518,7 @@ static DWORD WINAPI pipeThread(LPVOID) {
         DWORD flags = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE;
         HANDLE hPipe = CreateNamedPipeW(
             PIPE_NAME, flags,
-            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1, 4096, 4096, 0, &sa);
         if(hPipe == INVALID_HANDLE_VALUE) {
             if(WaitForSingleObject(g_stopEvent, 1000) == WAIT_OBJECT_0) break;
@@ -612,15 +649,14 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
             OutputDebugStringW(L"RAMFluxHelper: client binary unsigned, cert pinning disabled (dev mode).");
         }
     }
-    PSECURITY_DESCRIPTOR mutexSd = nullptr;
-    ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        L"D:(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &mutexSd, nullptr);
+    PSECURITY_DESCRIPTOR mutexSd = createGlobalMutexSD();
     SECURITY_ATTRIBUTES mutexSa{};
     mutexSa.nLength = sizeof(mutexSa);
     mutexSa.lpSecurityDescriptor = mutexSd;
     HANDLE hSingleton = CreateMutexW(&mutexSa, TRUE, MUTEX_NAME);
     DWORD singletonErr = GetLastError();
     if(mutexSd) LocalFree(mutexSd);
+    if(!hSingleton) return 1;
     if(singletonErr == ERROR_ALREADY_EXISTS) { CloseHandle(hSingleton); return 0; }
 
     ensureScheduledTask();

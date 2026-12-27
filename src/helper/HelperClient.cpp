@@ -147,6 +147,8 @@ bool isHelperRunning() {
 }
 
 bool sendCommand(Command cmd) {
+    // Do not pay connect/retry latency when the helper is not running.
+    if(!isHelperRunning()) return false;
     switch(cmd) {
         case Command::Ping:      return sendRaw(L"PING\n");
         case Command::Standby:   return sendRaw(L"STANDBY\n");

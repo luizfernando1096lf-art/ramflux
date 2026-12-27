@@ -36,10 +36,21 @@ bool HeuristicEngine::initialize() {
             m_ioCostTracker.afterClean();
         });
     m_dedup.setOfferEnabled(true);
+    m_qos.loadRules();
     m_running = true;
     m_thread = std::thread(&HeuristicEngine::analysisLoop, this);
     Logger::instance().info("[HeuristicEngine] AI thread started");
     return true;
+}
+void HeuristicEngine::setEnabled(bool enabled) {
+    bool previous = m_enabled.exchange(enabled);
+    if(previous != enabled) {
+        Logger::instance().info(std::string("[HeuristicEngine] Heuristics ")
+            + (enabled ? "enabled" : "disabled") + " (QoS enforcement stays active)");
+    }
+}
+bool HeuristicEngine::isEnabled() const {
+    return m_enabled.load();
 }
 void HeuristicEngine::shutdown() {
     if(m_running.exchange(false)) {
@@ -73,10 +84,16 @@ void HeuristicEngine::analysisLoop() {
                 core.moduleManager().getModule("FluxTelemetry"));
             if(telemetry) {
                 auto snap = telemetry->lastSnapshot();
-                feedSnapshot(snap);
-                balanceNumaIfNeeded(snap);
+                if(m_enabled.load()) {
+                    feedSnapshot(snap);
+                    balanceNumaIfNeeded(snap);
+                    adjustModuleParams();
+                } else {
+                    // QoS enforcement is an independent feature (own toggle in the QoS tab)
+                    // and must keep working even with AI heuristics disabled.
+                    m_qos.enforce(snap);
+                }
             }
-            adjustModuleParams();
         } catch(const std::exception& e) {
             Logger::instance().error(std::string("[HeuristicEngine] Error: ") + e.what());
         } catch(...) {
@@ -359,6 +376,13 @@ void HeuristicEngine::evaluateAndPost(const Telemetry::MemorySnapshot& snap) {
             + std::to_string(static_cast<int>(pred60.predictedPressure)) + "% (conf "
             + std::to_string(static_cast<int>(pred60.confidence*100)) + "%) — pre-emptive standby suggested");
     }
+    EffectivenessMetrics eff;
+    TuningParams tun;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        eff = m_effectiveness;
+        tun = m_tuningParams;
+    }
     HeuristicReport r;
     r.workload = wType;
     r.workloadConfidence = m_classifier.confidence();
@@ -371,8 +395,8 @@ void HeuristicEngine::evaluateAndPost(const Telemetry::MemorySnapshot& snap) {
     r.anomalyDetected = anomaly.isAnomaly;
     r.anomalyDeviation = anomaly.deviation;
     r.totalSamples = static_cast<uint64_t>(m_predictor.sampleCount());
-    r.effectiveness = m_effectiveness;
-    r.tuning = m_tuningParams;
+    r.effectiveness = eff;
+    r.tuning = tun;
     r.hardFault = hfPred;
     r.mlScore = mlPred.score30s;
     r.mlConfidence = mlPred.confidence;
@@ -386,11 +410,12 @@ void HeuristicEngine::evaluateAndPost(const Telemetry::MemorySnapshot& snap) {
         r.standby.topProcesses);
     r.qos = qosResult;
     r.dedup = dedupResult;
-    if(pred30.predictedPressure >= Constants::PRESSURE_CRITICAL_MIN)
+    double currentScore = static_cast<double>(snap.pressureScore);
+    if(currentScore > static_cast<double>(Constants::PRESSURE_HIGH_MAX))
         r.currentPressureLevel = Constants::PressureLevel::Critical;
-    else if(pred30.predictedPressure >= Constants::PRESSURE_HIGH_MAX)
+    else if(currentScore > static_cast<double>(Constants::PRESSURE_NORMAL_MAX))
         r.currentPressureLevel = Constants::PressureLevel::High;
-    else if(pred30.predictedPressure >= Constants::PRESSURE_NORMAL_MAX)
+    else if(currentScore > static_cast<double>(Constants::PRESSURE_IDLE_MAX))
         r.currentPressureLevel = Constants::PressureLevel::Normal;
     else
         r.currentPressureLevel = Constants::PressureLevel::Idle;

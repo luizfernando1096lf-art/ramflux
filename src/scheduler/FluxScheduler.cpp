@@ -30,19 +30,6 @@ static bool isCriticalRestoreName(const std::wstring& name) {
         || lower.find(L"lsass")!=std::wstring::npos || lower.find(L"wininit")!=std::wstring::npos
         || lower.find(L"dwm")!=std::wstring::npos;
 }
-static std::wstring getProcNameForRestore(DWORD pid) {
-    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if(!h) return L"";
-    wchar_t buf[MAX_PATH]; DWORD sz=MAX_PATH;
-    std::wstring r;
-    if(QueryFullProcessImageNameW(h, 0, buf, &sz)) {
-        std::wstring p(buf);
-        auto pos=p.find_last_of(L"\\/");
-        r = (pos!=std::wstring::npos)?p.substr(pos+1):p;
-    }
-    CloseHandle(h);
-    return r;
-}
 }
 #include <thread>
 #include <algorithm>
@@ -92,14 +79,14 @@ return "FluxScheduler";
 void FluxScheduler::schedulerLoop() {
 while(m_running) {
 try {
-if(m_automationEnabled) {
     auto& core = Core::FluxCore::instance();
-    if(++m_cachedModuleTicks >= MODULE_CACHE_REFRESH_TICKS || !m_cachedTelemetry) {
+    if(++m_cachedModuleTicks >= MODULE_CACHE_REFRESH_TICKS || !m_cachedTelemetry || !m_cachedCleaner) {
         m_cachedTelemetry = dynamic_cast<Telemetry::FluxTelemetry*>(core.moduleManager().getModule("FluxTelemetry"));
         m_cachedOptimizer = dynamic_cast<Optimizer::FluxOptimizer*>(core.moduleManager().getModule("FluxOptimizer"));
         m_cachedCleaner = dynamic_cast<Cleaner::FluxCleaner*>(core.moduleManager().getModule("FluxCleaner"));
         m_cachedModuleTicks = 0;
     }
+if(m_automationEnabled) {
     if(m_cachedTelemetry && m_cachedOptimizer && m_cachedCleaner) {
         auto snap = m_cachedTelemetry->lastSnapshot();
         if(m_cachedOptimizer->shouldOptimize(snap) && m_cachedCleaner->canClean()) {
@@ -178,13 +165,27 @@ void FluxScheduler::setAutomationEnabled(bool enabled) {    m_automationEnabled.
 bool FluxScheduler::isAutomationEnabled() const {
 return m_automationEnabled.load();
 }
-void FluxScheduler::setBatteryBoost(bool active) {    if(active && !m_batteryBoost.load()) { m_originalIntervalMs.store(m_intervalMs.load()); }    m_batteryBoost.store(active);    if(active) {        m_intervalMs.store(std::max(m_originalIntervalMs.load(), 15000));        Core::EventBus::instance().post(Constants::EventType::BatteryLow);        Logger::instance().info("[FluxScheduler] Battery boost enabled");    } else {        m_intervalMs.store(std::max(m_originalIntervalMs.load(), 1000));        Core::EventBus::instance().post(Constants::EventType::BatteryNormalized);        Logger::instance().info("[FluxScheduler] Battery boost disabled");    }
+void FluxScheduler::setBatteryBoost(bool active) {
+    if(!active && !m_batteryBoost.load()) return;
+    if(active && !m_batteryBoost.load()) { m_originalIntervalMs.store(m_intervalMs.load()); }
+    m_batteryBoost.store(active);
+    if(active) {
+        m_intervalMs.store(std::max(m_originalIntervalMs.load(), 15000));
+        Core::EventBus::instance().post(Constants::EventType::BatteryLow);
+        Logger::instance().info("[FluxScheduler] Battery boost enabled");
+    } else {
+        m_intervalMs.store(std::max(m_originalIntervalMs.load(), 1000));
+        Core::EventBus::instance().post(Constants::EventType::BatteryNormalized);
+        Logger::instance().info("[FluxScheduler] Battery boost disabled");
+    }
 }
 void FluxScheduler::setIntervalMs(int ms) {    if(!m_batteryBoost.load()) {        m_intervalMs.store(std::max(1000, ms));    }
 }
-void FluxScheduler::setProBalanceEnabled(bool enabled) {    m_proBalanceEnabled.store(enabled);    if(!enabled) {        std::lock_guard<std::mutex> lock(m_proBalanceMutex);        for(auto& [pid, originalPc] : m_restoredPriorities) {            auto curName = getProcNameForRestore(pid);
-            if(!curName.empty() && isCriticalRestoreName(curName)) continue;
-            NtApi::setProcessPriority(pid, originalPc);        }        m_restoredPriorities.clear();    }    Logger::instance().info(std::string("[FluxScheduler] ProBalance ")        + (enabled ? "enabled" : "disabled"));
+void FluxScheduler::setProBalanceEnabled(bool enabled) {    m_proBalanceEnabled.store(enabled);    if(!enabled) {        std::lock_guard<std::mutex> lock(m_proBalanceMutex);        for(auto it = m_restoredPriorities.begin(); it != m_restoredPriorities.end(); ) {            if(NtApi::setProcessPriority(it->first, it->second) || !NtApi::isProcessRunning(it->first))
+                it = m_restoredPriorities.erase(it);
+            else
+                ++it;
+        }    }    Logger::instance().info(std::string("[FluxScheduler] ProBalance ")        + (enabled ? "enabled" : "disabled"));
 }
 bool FluxScheduler::isProBalanceEnabled() const {
 return m_proBalanceEnabled.load();
@@ -210,26 +211,30 @@ void FluxScheduler::applyProBalance() {    uint64_t thresholdBytes = m_proBalanc
     std::unordered_map<uint32_t, uint64_t> procMem;
     for(const auto& e : entries) {
         if(e.pid == gamePid || e.pid == minerPid) continue;
+        if(isCriticalRestoreName(e.name)) continue; // never lower protected system processes
         if(e.workingSet > thresholdBytes) {
             procMem[e.pid] = e.workingSet;
         }
     }
     std::lock_guard<std::mutex> lock(m_proBalanceMutex);
     for(auto& [pid, mem] : procMem) {                uint32_t currentPc = NtApi::getProcessPriority(pid);
-        if(currentPc == NORMAL_PRIORITY_CLASS || currentPc == ABOVE_NORMAL_PRIORITY_CLASS || currentPc == HIGH_PRIORITY_CLASS) {            if(m_restoredPriorities.find(pid) == m_restoredPriorities.end()) {                m_restoredPriorities[pid] = currentPc;            }            NtApi::setProcessPriority(pid, BELOW_NORMAL_PRIORITY_CLASS);            Logger::instance().info(std::string("[FluxScheduler] ProBalance: lowered PID ") + std::to_string(pid) + " with " + std::to_string(mem / (1024*1024)) + " MB");        }    }    std::vector<uint32_t> toRestore;    for(auto& [pid, originalPc] : m_restoredPriorities) {        if(procMem.find(pid) == procMem.end()) {            auto curName = getProcNameForRestore(pid);
-            if(!curName.empty() && isCriticalRestoreName(curName)) { toRestore.push_back(pid); continue; }
-            NtApi::setProcessPriority(pid, originalPc);            toRestore.push_back(pid);        }    }    for(uint32_t pid : toRestore) {        m_restoredPriorities.erase(pid);    }
+        if(currentPc == NORMAL_PRIORITY_CLASS || currentPc == ABOVE_NORMAL_PRIORITY_CLASS || currentPc == HIGH_PRIORITY_CLASS) {            if(m_restoredPriorities.find(pid) == m_restoredPriorities.end()) {                m_restoredPriorities[pid] = currentPc;            }            if(NtApi::setProcessPriority(pid, BELOW_NORMAL_PRIORITY_CLASS)) {                Logger::instance().info(std::string("[FluxScheduler] ProBalance: lowered PID ") + std::to_string(pid) + " with " + std::to_string(mem / (1024*1024)) + " MB");            } else {                m_restoredPriorities.erase(pid);            }        }    }    std::vector<uint32_t> toRestore;    for(auto& [pid, originalPc] : m_restoredPriorities) {        if(procMem.find(pid) == procMem.end()) {            // Always restore the saved original priority (including critical names that
+            // might have been recorded by an older build); skipping left them lowered forever.
+            if(NtApi::setProcessPriority(pid, originalPc) || !NtApi::isProcessRunning(pid))
+                toRestore.push_back(pid);
+        }    }    for(uint32_t pid : toRestore) {        m_restoredPriorities.erase(pid);    }
 }
 void FluxScheduler::setPagePriorityOrchestrationEnabled(bool enabled) {
     m_pagePriorityOrchestrationEnabled.store(enabled);
     if(!enabled) {
         std::lock_guard<std::mutex> lock(m_pagePriorityMutex);
-        for(auto& [pid, originalPp] : m_restoredPagePriorities) {
-            auto curName = getProcNameForRestore(pid);
-            if(!curName.empty() && isCriticalRestoreName(curName)) continue;
-            NtApi::setProcessPagePriority(pid, originalPp);
+        for(auto it = m_restoredPagePriorities.begin(); it != m_restoredPagePriorities.end(); ) {
+            // Restore unconditionally (no critical-name skip): saved values are the true originals.
+            if(NtApi::setProcessPagePriority(it->first, it->second) || !NtApi::isProcessRunning(it->first))
+                it = m_restoredPagePriorities.erase(it);
+            else
+                ++it;
         }
-        m_restoredPagePriorities.clear();
     }
     Logger::instance().info(std::string("[FluxScheduler] Page priority orchestration ")
         + (enabled ? "enabled" : "disabled"));
@@ -268,6 +273,7 @@ void FluxScheduler::applyPagePriorityOrchestration() {
     if(inefficient) {
         for(const auto& e : entries) {
             if(e.pid == selfPid || e.pid <= 4 || e.pid == gamePid || e.pid == minerPid) continue;
+            if(isCriticalRestoreName(e.name)) continue; // never lower protected system processes
             if(e.workingSet > highThresholdBytes) {
                 newPagePriorities[e.pid] = Constants::PAGE_PRIORITY_LOW;
             } else if(e.workingSet > thresholdBytes) {
@@ -286,10 +292,9 @@ void FluxScheduler::applyPagePriorityOrchestration() {
     std::vector<uint32_t> toRestore;
     for(auto& [pid, originalPp] : m_restoredPagePriorities) {
         if(newPagePriorities.find(pid) == newPagePriorities.end()) {
-            auto curName = getProcNameForRestore(pid);
-            if(!curName.empty() && isCriticalRestoreName(curName)) { toRestore.push_back(pid); continue; }
-            NtApi::setProcessPagePriority(pid, originalPp);
-            toRestore.push_back(pid);
+            // Always restore the true original priority; don't drop state on a skipped restore.
+            if(NtApi::setProcessPagePriority(pid, originalPp) || !NtApi::isProcessRunning(pid))
+                toRestore.push_back(pid);
         }
     }
     for(uint32_t pid : toRestore) {

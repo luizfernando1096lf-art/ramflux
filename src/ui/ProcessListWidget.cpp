@@ -35,10 +35,14 @@ void ProcessListWidget::setupUI() {    auto* layout = new QVBoxLayout(this);    
     connect(m_table, &QTableWidget::cellDoubleClicked, this, &ProcessListWidget::onProcessDoubleClicked);    layout->addWidget(m_table);
 }
 static QString formatBytes(uint64_t bytes) {
-if(bytes >= 1024LL * 1024 * 1024)
-return QString::number(bytes / (1024.0 * 1024 * 1024), 'f', 2) + " GB";
+    if(bytes >= 1024ULL * 1024 * 1024)
+        return QString::number(bytes / (1024.0 * 1024 * 1024), 'f', 2) + " GB";
+    if(bytes >= 1024ULL * 1024)
+        return QString::number(bytes / (1024.0 * 1024), 'f', 0) + " MB";
+    if(bytes >= 1024ULL)
+        return QString::number(bytes / 1024.0, 'f', 0) + " KB";
     if(bytes > 0)
-return QString::number(bytes / (1024.0 * 1024), 'f', 0) + " MB";
+        return QString::number(bytes) + " B";
     return "-";
 }
 void ProcessListWidget::refreshProcessList() {    auto* telemetry = dynamic_cast<Telemetry::FluxTelemetry*>(        Core::FluxCore::instance().moduleManager().getModule("FluxTelemetry"));
@@ -151,16 +155,35 @@ void ProcessListWidget::onContextMenu(const QPoint& pos) {    int row = m_table-
     auto* copyAct = menu.addAction("Copy Name && PID");
     connect(copyAct, &QAction::triggered, this, [pid, pname]() {        QApplication::clipboard()->setText(QString("%1 (PID: %2)").arg(pname).arg(pid));    });
     menu.addSeparator();
+    // Context-menu operations run on a worker thread, but only after verifying that
+    // the PID still belongs to the same process name (guards against PID reuse).
+    auto runVerified = [pid, pname](auto action) {
+        (void)QtConcurrent::run([pid, pname, action = std::move(action)]() {
+            if(pid <= 4 || pid == static_cast<int>(GetCurrentProcessId())) return;
+            if(!RAMFlux::ProcessUtils::verifyProcessById(static_cast<uint32_t>(pid), pname.toStdWString())) return;
+            action();
+        });
+    };
     auto* trimAct = menu.addAction("Trim Working Set");
-    connect(trimAct, &QAction::triggered, this, [pid]() { (void)QtConcurrent::run([pid](){ NtApi::trimProcessWorkingSet(pid); }); });
+    connect(trimAct, &QAction::triggered, this, [runVerified, pid]() {
+        runVerified([pid]() { NtApi::trimProcessWorkingSet(pid); });
+    });
     auto* highAct = menu.addAction("Set Priority > High");
-    connect(highAct, &QAction::triggered, this, [pid]() { (void)QtConcurrent::run([pid](){ NtApi::setProcessPriority(pid, HIGH_PRIORITY_CLASS); }); });
+    connect(highAct, &QAction::triggered, this, [runVerified, pid]() {
+        runVerified([pid]() { NtApi::setProcessPriority(pid, HIGH_PRIORITY_CLASS); });
+    });
     auto* aboveAct = menu.addAction("Set Priority > Above Normal");
-    connect(aboveAct, &QAction::triggered, this, [pid]() { (void)QtConcurrent::run([pid](){ NtApi::setProcessPriority(pid, ABOVE_NORMAL_PRIORITY_CLASS); }); });
+    connect(aboveAct, &QAction::triggered, this, [runVerified, pid]() {
+        runVerified([pid]() { NtApi::setProcessPriority(pid, ABOVE_NORMAL_PRIORITY_CLASS); });
+    });
     auto* belowAct = menu.addAction("Set Priority > Below Normal");
-    connect(belowAct, &QAction::triggered, this, [pid]() { (void)QtConcurrent::run([pid](){ NtApi::setProcessPriority(pid, BELOW_NORMAL_PRIORITY_CLASS); }); });
+    connect(belowAct, &QAction::triggered, this, [runVerified, pid]() {
+        runVerified([pid]() { NtApi::setProcessPriority(pid, BELOW_NORMAL_PRIORITY_CLASS); });
+    });
     auto* idleAct = menu.addAction("Set Priority > Idle");
-    connect(idleAct, &QAction::triggered, this, [pid]() { (void)QtConcurrent::run([pid](){ NtApi::setProcessPriority(pid, IDLE_PRIORITY_CLASS); }); });
+    connect(idleAct, &QAction::triggered, this, [runVerified, pid]() {
+        runVerified([pid]() { NtApi::setProcessPriority(pid, IDLE_PRIORITY_CLASS); });
+    });
     menu.addSeparator();
     auto* killAct = menu.addAction("Terminate Process");
     killAct->setIcon(QApplication::style()->standardIcon(QStyle::SP_MessageBoxCritical));

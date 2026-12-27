@@ -3,6 +3,7 @@
 
 # RAMFlux Development Phases
 
+> **Status v2.54.0 (Lote 1 de evoluções)**: single-instance da GUI (`QLocalServer`), regras de QoS persistentes (`qosRules`/`qosEnabled`) com UI de adicionar/remover/limpar e export/import (`ConfigIO`), flag `aiHeuristics` aplicada ao `HeuristicEngine` (`setEnabled`), CLI ampliada (`--status`, `--profile`, `--config show/set`, `--export`, `--benchmark --json` no stdout), licença MIT explícita (`LICENSE` + README), smoke test de CLI no CI (v2.53.1)
 > **Status v2.53.1**: Phases 1-41 concluídos.
 > - Oitava auditoria (corretude + segurança): privilégio correto para listas de memória (`SeProfileSingleProcessPrivilege`), helper sem zumbi elevado, `isProtectedInstallPath` fail-closed, guarda de processos críticos em QoS/watchdog/UI, pinning de publisher em plugins, score de pressão único (calibrado), `PRESSURE_CRITICAL_MIN`, fila de disco fracionária, filtro case-insensitive no import (v2.53.1)
 > - Sétima auditoria + Fase 1 & 2: off-UI thread (M1/M2), CI blindado, standby inteligente, portable ZIP + CLI `--optimize --json`, timeline + explicabilidade, preditor 60s crítico, protótipo Dedup/NUMA, cert pinning no Helper, pipeline de assinatura (v2.52.0)

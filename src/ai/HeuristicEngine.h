@@ -95,6 +95,8 @@ public:
     std::string name() const override;
     void feedSnapshot(const Telemetry::MemorySnapshot& snap);
     HeuristicReport currentReport() const;
+    void setEnabled(bool enabled);
+    bool isEnabled() const;
     Dedup::MemoryDedup& dedup() { return m_dedup; }
     QoS::MemoryQoS& qos() { return m_qos; }
     EffectivenessMetrics currentEffectiveness() const;
@@ -109,6 +111,7 @@ private:
     void tuneFromMetrics();
     std::thread m_thread;
     std::atomic<bool> m_running{false};
+    std::atomic<bool> m_enabled{true};
     std::atomic<int> m_intervalMs{2000};
     mutable std::mutex m_mutex;
     WorkloadClassifier m_classifier;

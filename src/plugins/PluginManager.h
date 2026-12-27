@@ -31,13 +31,13 @@ public:
     void setEnabled(bool enabled);
     bool isEnabled() const;
     int pluginCount() const;
-    const std::vector<LoadedPlugin>& plugins() const;
+    std::vector<LoadedPlugin> plugins() const;
     static constexpr int PLUGIN_TIMEOUT_MS = 5000;
     static constexpr int PLUGIN_WARN_MS = 500;
 private:
     std::vector<LoadedPlugin> m_plugins;
     mutable std::mutex m_pluginsMutex;
-    std::vector<std::future<void>> m_pending;
+    std::vector<std::shared_future<void>> m_pending;
     mutable std::mutex m_pendingMtx;
     std::string m_pluginDir;
     std::unique_ptr<class PluginContextImpl> m_ctx;

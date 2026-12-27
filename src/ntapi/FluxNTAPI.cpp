@@ -30,25 +30,35 @@ struct MibUdpTableOwnerPid {    DWORD numEntries;    MibUdpRowOwnerPid table[1];
 // NT System Information Classes
 inline constexpr DWORD SystemPageFileInformation = 0x12;
 inline constexpr DWORD SystemMemoryListInformation = 0x50;
-inline constexpr DWORD SystemFileCacheInformation = 0x53;
+// 0x15 is SystemFileCacheInformation (q: SYSTEM_FILECACHE_INFORMATION, 64 bytes on x64)
+inline constexpr DWORD SystemFileCacheInformationClass = 0x15;
+inline constexpr DWORD SystemFileCacheInformationExClass = 0x51;
 inline constexpr DWORD SystemCacheInformation = 0x15;
-inline constexpr DWORD SystemPagedPoolInformation = 0x42;
-inline constexpr DWORD SystemMemoryCompressionInformation = 0x54;
+// 0x42 is SystemBigPoolInformation (returns SYSTEM_BIGPOOL_INFORMATION table), NOT paged pool.
+// SystemPagedPoolInformation (0x0E) is not implemented on Windows 10/11 x64.
+inline constexpr DWORD SystemPagedPoolInformation = 0x0E;
+// NOTE: there is no SystemMemoryCompressionInformation class in SYSTEM_INFORMATION_CLASS.
+// 0x54 is SystemVerifierCancellationInformation; compression tuning APIs below therefore
+// report "unsupported" instead of issuing an invalid query.
 // NT Process Information Classes
 inline constexpr DWORD ProcessPagePriority = 0x27;
 inline constexpr DWORD ProcessIoPriority = 0x21;
-// Memory List Commands (for SystemMemoryListInformation)
-inline constexpr DWORD MemoryListWorkingSet = 0x01;
-inline constexpr DWORD MemoryListStandby = 0x03;
-inline constexpr DWORD MemoryListModified = 0x04;
-inline constexpr DWORD MemoryListCombined = 0x05;
+// Memory List Commands (SYSTEM_MEMORY_LIST_COMMAND for SystemMemoryListInformation)
+inline constexpr DWORD MemoryListCaptureAccessedBits = 0x00;
+inline constexpr DWORD MemoryListCaptureAndReset = 0x01;
+inline constexpr DWORD MemoryListWorkingSet = 0x02;   // EmptyWorkingSets
+inline constexpr DWORD MemoryListModified = 0x03;     // FlushModifiedList
+inline constexpr DWORD MemoryListStandby = 0x04;      // PurgeStandbyList
+inline constexpr DWORD MemoryListLowPriorityStandby = 0x05;
 using NtSetInfoFn = LONG(NTAPI*)(DWORD, PVOID, ULONG);
 using NtQueryInfoFn = LONG(NTAPI*)(DWORD, PVOID, ULONG, PULONG);
 using NtQueryInfoProcessFn = LONG(NTAPI*)(HANDLE, DWORD, PVOID, ULONG, PULONG);
+using NtSetInfoProcessFn = LONG(NTAPI*)(HANDLE, DWORD, PVOID, ULONG);
 using NtSuspendResumeFn = LONG(NTAPI*)(HANDLE);
 static NtSetInfoFn s_NtSetSystemInformation = nullptr;
 static NtQueryInfoFn s_NtQuerySystemInformation = nullptr;
 static NtQueryInfoProcessFn s_NtQueryInformationProcess = nullptr;
+static NtSetInfoProcessFn s_NtSetInformationProcess = nullptr;
 static NtSuspendResumeFn s_NtSuspendProcess = nullptr;
 static NtSuspendResumeFn s_NtResumeProcess = nullptr;
 static std::atomic<bool> s_ntdllCached{false};
@@ -60,12 +70,13 @@ static bool cacheNtDll() {
             s_NtSetSystemInformation = (NtSetInfoFn)GetProcAddress(hNtDll, "NtSetSystemInformation");
             s_NtQuerySystemInformation = (NtQueryInfoFn)GetProcAddress(hNtDll, "NtQuerySystemInformation");
             s_NtQueryInformationProcess = (NtQueryInfoProcessFn)GetProcAddress(hNtDll, "NtQueryInformationProcess");
+            s_NtSetInformationProcess = (NtSetInfoProcessFn)GetProcAddress(hNtDll, "NtSetInformationProcess");
             s_NtSuspendProcess = (NtSuspendResumeFn)GetProcAddress(hNtDll, "NtSuspendProcess");
             s_NtResumeProcess = (NtSuspendResumeFn)GetProcAddress(hNtDll, "NtResumeProcess");
         }
         s_ntdllCached.store(true, std::memory_order_release);
     });
-    return s_NtSetSystemInformation && s_NtQuerySystemInformation && s_NtQueryInformationProcess;
+    return s_NtSetSystemInformation && s_NtQuerySystemInformation && s_NtQueryInformationProcess && s_NtSetInformationProcess;
 }
 PowerStatus getPowerStatus() {    PowerStatus ps;    SYSTEM_POWER_STATUS sps{};
     if(GetSystemPowerStatus(&sps)) {        ps.onAC = (sps.ACLineStatus == 1);        ps.batteryPercent = sps.BatteryLifePercent > 100 ? 100 : sps.BatteryLifePercent;        ps.batteryLifeSeconds = sps.BatteryLifeTime;        ps.charging = (sps.BatteryFlag & 8) != 0;    }
@@ -149,16 +160,23 @@ return false;
     return status == 0;
 }
 bool clearCombinedPageList() {
-if(!cacheNtDll())
-return false;
-    // SystemMemoryListInformation / SystemMemoryCompressionInformation /
-    // SystemFileCacheInformation are guarded by SeProfileSingleProcessPrivilege
-    // (SeLockMemoryPrivilege is NOT granted by default and was the wrong one).
-    ScopedPrivilege profilePriv(SE_PROF_SINGLE_PROCESS_NAME);
-    struct { DWORD ListCommand; } cmd;    cmd.ListCommand = MemoryListCombined;
-    LONG status = s_NtSetSystemInformation(SystemMemoryListInformation, &cmd, sizeof(cmd));
-    return status == 0;
+    // Combined = flush modified pages (3) followed by purge standby (4).
+    if(!clearModifiedPageList()) return false;
+    return clearStandbyList();
 }
+// SYSTEM_FILECACHE_INFORMATION (64 bytes on x64)
+struct SystemFileCacheInfo {
+    SIZE_T CurrentSize;
+    SIZE_T PeakSize;
+    ULONG PageFaultCount;
+    SIZE_T MinimumWorkingSet;
+    SIZE_T MaximumWorkingSet;
+    SIZE_T CurrentSizeIncludingTransitionInPages;
+    SIZE_T PeakSizeIncludingTransitionInPages;
+    ULONG TransitionRePurposeCount;
+    ULONG Flags;
+};
+static_assert(sizeof(SystemFileCacheInfo) == 64, "SYSTEM_FILECACHE_INFORMATION size mismatch");
 bool setProcessPriority(uint32_t pid, uint32_t priorityClass) {    HANDLE hProcess = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
     if(!hProcess) return false;
     BOOL ok = SetPriorityClass(hProcess, priorityClass);    CloseHandle(hProcess);
@@ -170,7 +188,8 @@ uint32_t getProcessPriority(uint32_t pid) {    HANDLE hProcess = OpenProcess(PRO
     return pc;
 }
 bool setProcessIoPriority(HANDLE hProcess, uint32_t priority) {
-    return SetProcessInformation(hProcess, static_cast<PROCESS_INFORMATION_CLASS>(ProcessIoPriority), &priority, sizeof(priority)) != FALSE;
+    if(!hProcess || !cacheNtDll() || !s_NtSetInformationProcess) return false;
+    return s_NtSetInformationProcess(hProcess, ProcessIoPriority, &priority, sizeof(priority)) == 0;
 }
 bool setProcessIoPriority(uint32_t pid, uint32_t priority) {    HANDLE hProcess = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
     if(!hProcess) return false;
@@ -180,23 +199,25 @@ bool setProcessIoPriority(uint32_t pid, uint32_t priority) {    HANDLE hProcess 
 }
 int getProcessIoPriority(uint32_t pid) {
     HANDLE hProcess = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid);
-    if(!hProcess) return 0;
+    if(!hProcess) return -1;
     int priority = 0;
-    DWORD len = sizeof(priority);
-    BOOL ok = GetProcessInformation(hProcess, static_cast<PROCESS_INFORMATION_CLASS>(ProcessIoPriority), &priority, len);
+    ULONG retLen = 0;
+    LONG status = (cacheNtDll() && s_NtQueryInformationProcess)
+        ? s_NtQueryInformationProcess(hProcess, ProcessIoPriority, &priority, sizeof(priority), &retLen)
+        : -1;
     CloseHandle(hProcess);
-    return ok ? priority : 0;
+    return status == 0 ? priority : -1;
 }
 bool clearSystemFileCache() {
 if(!cacheNtDll())
 return false;
-    // SystemMemoryListInformation / SystemMemoryCompressionInformation /
-    // SystemFileCacheInformation are guarded by SeProfileSingleProcessPrivilege
-    // (SeLockMemoryPrivilege is NOT granted by default and was the wrong one).
+    // Requires SeIncreaseQuotaPrivilege + SeProfileSingleProcessPrivilege.
     ScopedPrivilege profilePriv(SE_PROF_SINGLE_PROCESS_NAME);
     ScopedPrivilege quotaPriv(SE_INCREASE_QUOTA_NAME);
-    struct { SIZE_T MinimumWorkingSet; SIZE_T MaximumWorkingSet; } info;    info.MinimumWorkingSet = (SIZE_T)-1;    info.MaximumWorkingSet = (SIZE_T)-1;
-    LONG status = s_NtSetSystemInformation(SystemFileCacheInformation, &info, sizeof(info));
+    SystemFileCacheInfo info{};
+    info.MinimumWorkingSet = static_cast<SIZE_T>(-1);
+    info.MaximumWorkingSet = static_cast<SIZE_T>(-1);
+    LONG status = s_NtSetSystemInformation(SystemFileCacheInformationClass, &info, sizeof(info));
     return status == 0;
 }
 static bool queryMemoryListFields(uint64_t* fields, int maxFields) {
@@ -463,38 +484,34 @@ SystemCacheInfo getSystemCacheInfo() {
 }
 PagedPoolInfo getPagedPoolInfo() {
     PagedPoolInfo info;
-    if(!cacheNtDll()) return info;
-    struct { ULONG Size; ULONG Peak; ULONG Limit; ULONG Reserved[4]; } buf{};
-    ULONG retLen = 0;
-    if(s_NtQuerySystemInformation(SystemPagedPoolInformation, &buf, sizeof(buf), &retLen) == 0) {
-        info.currentSize = buf.Size;
-        info.peakSize = buf.Peak;
-        info.limit = buf.Limit;
+    // SystemPagedPoolInformation (0x0E) is not implemented on Windows 10/11 x64;
+    // 0x42 is SystemBigPoolInformation (a big-pool table, not paged pool stats),
+    // so use the supported process/global performance API instead.
+    PERFORMANCE_INFORMATION pi{};
+    pi.cb = sizeof(pi);
+    if(GetPerformanceInfo(&pi, sizeof(pi)) && pi.PageSize > 0) {
+        // KernelPaged is the paged portion of kernel memory (closest supported metric).
+        info.currentSize = static_cast<uint32_t>(pi.KernelPaged / pi.PageSize);
+        info.peakSize = info.currentSize;
+        info.limit = static_cast<uint32_t>((pi.KernelPaged + pi.KernelNonpaged) / pi.PageSize);
     }
     return info;
 }
 CompressionInfo getCompressionInfo() {
     CompressionInfo info;
-    if(!cacheNtDll()) return info;
-    struct { ULONG EngineState; ULONG EngineFlags; ULONG SwapfileState; ULONG SwapfileFlags; ULONG Threshold; ULONG ThresholdFlags; ULONG StoreState; ULONG StoreFlags; ULONG Reserved[8]; } buf{};
-    ULONG retLen = 0;
-    if(s_NtQuerySystemInformation(SystemMemoryCompressionInformation, &buf, sizeof(buf), &retLen) == 0) {
-        info.engineEnabled = (buf.EngineState == 1);
-        info.compressThreshold = buf.Threshold;
-        info.swapfileCompression = buf.SwapfileState;
-    }
+    // Memory compression cannot be queried/toggled through NtQuery/SetSystemInformation
+    // (no SystemMemoryCompressionInformation class exists). Report observed state
+    // from the Memory Compression process instead of reading a wrong class.
+    uint64_t compressed = getCompressedMemorySize();
+    info.engineEnabled = (compressed > 0);
+    info.compressThreshold = 0;
+    info.swapfileCompression = 0;
     return info;
 }
-bool setCompressionEnabled(bool enabled) {
-    if(!cacheNtDll()) return false;
-    // SystemMemoryListInformation / SystemMemoryCompressionInformation /
-    // SystemFileCacheInformation are guarded by SeProfileSingleProcessPrivilege
-    // (SeLockMemoryPrivilege is NOT granted by default and was the wrong one).
-    ScopedPrivilege profilePriv(SE_PROF_SINGLE_PROCESS_NAME);
-    struct { ULONG EngineState; ULONG EngineFlags; ULONG SwapfileState; ULONG SwapfileFlags; ULONG Threshold; ULONG ThresholdFlags; ULONG StoreState; ULONG StoreFlags; ULONG Reserved[8]; } buf{};
-    buf.EngineState = enabled ? 1 : 0;
-    buf.EngineFlags = 1;
-    return s_NtSetSystemInformation(SystemMemoryCompressionInformation, &buf, sizeof(buf)) == 0;
+bool setCompressionEnabled(bool /*enabled*/) {
+    // Unsupported: no documented/undocumented SYSTEM_INFORMATION_CLASS controls the
+    // Windows 10/11 memory compression engine.
+    return false;
 }
 bool setProcessAffinity(uint32_t pid, uint64_t affinityMask) {
     HANDLE hProcess = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
@@ -524,17 +541,56 @@ bool isProcessRunning(uint32_t pid) {
     CloseHandle(hProcess);
     return ok && exitCode == STILL_ACTIVE;
 }
-// ProcessProcessorNumber = 1 (PROCESS_INFORMATION_CLASS from winternl.h)
-inline constexpr DWORD ProcessProcessorNumberClass = 1;
 uint32_t getProcessNumaNode(uint32_t pid) {
-    HANDLE hProcess = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_INFORMATION, FALSE, pid);
+    HANDLE hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_QUERY_INFORMATION, FALSE, pid);
+    if(!hProcess) {
+        ScopedPrivilege _priv(SE_DEBUG_NAME);
+        hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_QUERY_INFORMATION, FALSE, pid);
+    }
     if(!hProcess) return UINT32_MAX;
-    PROCESSOR_NUMBER procNum{};
-    BOOL ok = GetProcessInformation(hProcess, (PROCESS_INFORMATION_CLASS)ProcessProcessorNumberClass, &procNum, sizeof(procNum));
-    USHORT nodeNumber = 0;
-    if(ok) ok = GetNumaProcessorNodeEx(&procNum, &nodeNumber);
+    // Derive the NUMA node from the process affinity mask / group affinity via the
+    // supported Win32 NUMA APIs (GetProcessInformation's ProcessProcessorNumber is
+    // not a Win32 PROCESS_INFORMATION_CLASS).
+    uint32_t node = UINT32_MAX;
+    auto pickNode = [&](WORD group, DWORD_PTR mask) {
+        for(uint32_t cpu = 0; cpu < sizeof(DWORD_PTR) * 8 && node == UINT32_MAX; ++cpu) {
+            if((mask & (static_cast<DWORD_PTR>(1) << cpu)) == 0) continue;
+            PROCESSOR_NUMBER procNum{};
+            procNum.Group = group;
+            procNum.Number = static_cast<UCHAR>(cpu);
+            USHORT nodeNumber = 0;
+            if(GetNumaProcessorNodeEx(&procNum, &nodeNumber)) {
+                node = nodeNumber;
+                break;
+            }
+        }
+    };
+    bool resolved = false;
+    using GetProcessGroupAffinityFn = BOOL(WINAPI*)(HANDLE, PUSHORT, PGROUP_AFFINITY);
+    static auto s_GetProcessGroupAffinity = (GetProcessGroupAffinityFn)GetProcAddress(
+        GetModuleHandleW(L"kernel32.dll"), "GetProcessGroupAffinity");
+    if(s_GetProcessGroupAffinity) {
+        USHORT groupCount = 0;
+        s_GetProcessGroupAffinity(hProcess, &groupCount, nullptr);
+        if(groupCount > 0 && groupCount < 64) {
+            std::vector<GROUP_AFFINITY> groups(groupCount);
+            USHORT count = groupCount;
+            if(s_GetProcessGroupAffinity(hProcess, &count, groups.data())) {
+                for(USHORT i = 0; i < count && node == UINT32_MAX; ++i) {
+                    pickNode(groups[i].Group, static_cast<DWORD_PTR>(groups[i].Mask));
+                }
+                resolved = (node != UINT32_MAX);
+            }
+        }
+    }
+    if(!resolved) {
+        DWORD_PTR procMask = 0, sysMask = 0;
+        if(GetProcessAffinityMask(hProcess, &procMask, &sysMask) && procMask != 0) {
+            pickNode(0, procMask);
+        }
+    }
     CloseHandle(hProcess);
-    return ok ? nodeNumber : UINT32_MAX;
+    return node;
 }
 uint32_t getNumaNodeForCpu(uint32_t cpuIndex) {
     PROCESSOR_NUMBER procNum{};
@@ -697,8 +753,9 @@ HardFaultPrediction getHardFaultPrediction() {
     if(!queryMemoryListFields(fields, 16)) return pred;
     SYSTEM_INFO si{};
     GetSystemInfo(&si);
-    double standbyPages = static_cast<double>(fields[10]);
-    pred.standbyGB = (standbyPages * si.dwPageSize) / (1024.0 * 1024 * 1024);
+    uint64_t standbyPages = 0;
+    for(int i = 5; i <= 12; ++i) standbyPages += fields[i];
+    pred.standbyGB = (static_cast<double>(standbyPages) * si.dwPageSize) / (1024.0 * 1024 * 1024);
     pred.diskQueueLength = getDiskQueueLength();
     auto entries = Process::ProcessCache::instance().processes();
     uint64_t totalFaults = 0;
@@ -886,12 +943,6 @@ bool prefetchProcessPages(uint32_t pid, const uint64_t* pageAddresses, size_t co
 }
 CompressionEfficiency getCompressionEfficiency() {
     CompressionEfficiency eff{};
-    if(!cacheNtDll()) return eff;
-    struct { ULONG EngineState; ULONG EngineFlags; ULONG SwapfileState; ULONG SwapfileFlags; ULONG Threshold; ULONG ThresholdFlags; ULONG StoreState; ULONG StoreFlags; ULONG Reserved[8]; } buf{};
-    ULONG retLen = 0;
-    if(s_NtQuerySystemInformation(SystemMemoryCompressionInformation, &buf, sizeof(buf), &retLen) != 0)
-        return eff;
-    if(buf.EngineState != 1) return eff;
     uint64_t compressedWs = getCompressionProcessMetric(false);
     uint64_t compressedPriv = getCompressionProcessMetric(true);
     if(compressedWs == 0) return eff;
@@ -904,11 +955,8 @@ CompressionEfficiency getCompressionEfficiency() {
 }
 CompressionStoreInfo getCompressionStoreInfo() {
     CompressionStoreInfo info{};
-    if(!cacheNtDll()) return info;
-    struct { ULONG EngineState; ULONG EngineFlags; ULONG SwapfileState; ULONG SwapfileFlags; ULONG Threshold; ULONG ThresholdFlags; ULONG StoreState; ULONG StoreFlags; ULONG Reserved[8]; } buf{};
-    ULONG retLen = 0;
-    if(s_NtQuerySystemInformation(SystemMemoryCompressionInformation, &buf, sizeof(buf), &retLen) != 0)
-        return info;
+    // Approximate from the Memory Compression process metrics (no queryable
+    // SystemMemoryCompressionInformation class exists on Windows).
     uint64_t compressedWs = getCompressionProcessMetric(false);
     uint64_t compressedPriv = getCompressionProcessMetric(true);
     if(compressedWs == 0) return info;
@@ -1133,6 +1181,16 @@ bool setPageFileSize(const std::wstring& path, uint64_t initialMB, uint64_t maxi
     ScopedPrivilege priv(SE_CREATE_PAGEFILE_NAME);
     if(!priv.isEnabled()) return false;
     if(!cacheNtDll()) return false;
+    if(initialMB > 0 && maximumMB > 0 && initialMB > maximumMB) return false;
+    uint64_t requestedMB = (maximumMB > 0) ? maximumMB : initialMB;
+    // NtSetSystemInformation(SystemPageFileInformation) expects TotalSize in PAGES,
+    // while the public API works in megabytes. Reject absurd/zero values.
+    if(requestedMB == 0 || requestedMB > 16ULL * 1024ULL * 1024ULL) return false;
+    SYSTEM_INFO si{};
+    GetSystemInfo(&si);
+    uint64_t pageSize = si.dwPageSize ? si.dwPageSize : 4096;
+    uint64_t pages = (requestedMB * 1024ULL * 1024ULL + pageSize - 1) / pageSize;
+    if(pages == 0 || pages > static_cast<uint64_t>(ULONG_MAX)) return false;
     std::wstring fullPath = path;
     if(fullPath.find(L".sys") == std::wstring::npos) {
         size_t colon = fullPath.find(L':');
@@ -1153,7 +1211,7 @@ bool setPageFileSize(const std::wstring& path, uint64_t initialMB, uint64_t maxi
         std::vector<uint8_t> buf(sizeof(PageFileEntry) + fullPath.size() * sizeof(wchar_t) + 2);
         auto* entry = reinterpret_cast<PageFileEntry*>(buf.data());
         entry->NextEntryOffset = 0;
-        entry->TotalSize = static_cast<ULONG>(maximumMB > 0 ? maximumMB : initialMB);
+        entry->TotalSize = static_cast<ULONG>(pages);
         entry->TotalInUse = 0;
         entry->PeakUsage = 0;
         entry->PageFileName = us;
@@ -1288,44 +1346,14 @@ CachePressureInfo getCachePressure() {
     return info;
 }
 StoreDecoderPoolInfo getStoreDecoderPoolInfo() {
-    StoreDecoderPoolInfo info{};
-    if(!cacheNtDll()) return info;
-    ULONG retLen = 0;
-    uint8_t buf[1024] = {};
-    LONG status = s_NtQuerySystemInformation(SystemMemoryCompressionInformation, buf, sizeof(buf), &retLen);
-    if(status != 0 || retLen < 64) return info;
-    if(retLen >= 64) {
-        memcpy(&info.allocatedPages, buf + 16, sizeof(ULONG));
-        memcpy(&info.maxPages, buf + 20, sizeof(ULONG));
-        info.freePages = (info.maxPages > info.allocatedPages) ? info.maxPages - info.allocatedPages : 0;
-        info.currentPages = info.allocatedPages;
-        if(retLen >= 80) {
-            memcpy(&info.totalRequests, buf + 56, sizeof(ULONG64));
-            memcpy(&info.cacheHits, buf + 64, sizeof(ULONG64));
-            if(info.totalRequests > 0) info.hitRate = static_cast<double>(info.cacheHits) / info.totalRequests;
-        }
-        info.poolExhausted = (info.freePages == 0 && info.maxPages > 0);
-    }
-    return info;
+    // Decoder pool telemetry is not exposed by any supported Windows API/class.
+    return StoreDecoderPoolInfo{};
 }
-bool setStoreDecoderPoolSize(uint32_t maxPages) {
-    if(!cacheNtDll()) return false;
-    uint8_t buf[1024] = {};
-    ULONG retLen = 0;
-    LONG status = s_NtQuerySystemInformation(SystemMemoryCompressionInformation, buf, sizeof(buf), &retLen);
-    if(status != 0 || retLen < 24) return false;
-    memcpy(buf + 20, &maxPages, sizeof(ULONG));
-    return s_NtSetSystemInformation(SystemMemoryCompressionInformation, buf, retLen) == 0;
+bool setStoreDecoderPoolSize(uint32_t /*maxPages*/) {
+    return false;
 }
-bool setCompressionStoreMode(CompressionStoreMode mode) {
-    if(!cacheNtDll()) return false;
-    uint8_t buf[1024] = {};
-    ULONG retLen = 0;
-    LONG status = s_NtQuerySystemInformation(SystemMemoryCompressionInformation, buf, sizeof(buf), &retLen);
-    if(status != 0 || retLen < 28) return false;
-    ULONG modeVal = static_cast<ULONG>(mode);
-    memcpy(buf + 24, &modeVal, sizeof(ULONG));
-    return s_NtSetSystemInformation(SystemMemoryCompressionInformation, buf, retLen) == 0;
+bool setCompressionStoreMode(CompressionStoreMode /*mode*/) {
+    return false;
 }
 AdvancedCompressionInfo getAdvancedCompressionInfo() {
     AdvancedCompressionInfo info{};
@@ -1335,19 +1363,9 @@ AdvancedCompressionInfo getAdvancedCompressionInfo() {
     info.uncompressedGB = eff.uncompressedGB;
     info.savingsPercent = eff.savingsPercent;
     info.harmful = eff.harmful;
-    auto pool = getStoreDecoderPoolInfo();
-    info.decoderPoolHitRate = pool.hitRate;
-    info.decoderPoolUsagePercent = (pool.maxPages > 0)
-        ? (pool.allocatedPages * 100) / pool.maxPages : 0;
+    info.decoderPoolHitRate = 0.0;
+    info.decoderPoolUsagePercent = 0;
     info.currentMode = CompressionStoreMode::Auto;
-    if(!cacheNtDll()) return info;
-    ULONG retLen = 0;
-    uint8_t buf[1024] = {};
-    if(s_NtQuerySystemInformation(SystemMemoryCompressionInformation, buf, sizeof(buf), &retLen) == 0 && retLen >= 28) {
-        ULONG modeVal;
-        memcpy(&modeVal, buf + 24, sizeof(ULONG));
-        if(modeVal <= 2) info.currentMode = static_cast<CompressionStoreMode>(modeVal);
-    }
     return info;
 }
 #ifndef JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION
@@ -1579,18 +1597,11 @@ std::vector<ProcessNetStats> getProcessNetStats() {
     for(auto& [_, s] : statsMap) result.push_back(s);
     return result;
 }
-bool setProcessNetworkPriority(uint32_t pid, uint32_t priority) {
-    HANDLE hProcess = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
-    if(!hProcess) return false;
-    struct { ULONG Version; ULONG PolicyType; ULONG DSCPValue; ULONG Flags; } policy = {};
-    policy.Version = 0;
-    policy.PolicyType = 0;
-    static const ULONG dscpMap[4] = {0, 8, 0, 46};
-    uint32_t idx = std::min(priority, 3u);
-    policy.DSCPValue = dscpMap[idx];
-    BOOL ok = SetProcessInformation(hProcess, (PROCESS_INFORMATION_CLASS)0x23, &policy, sizeof(policy));
-    CloseHandle(hProcess);
-    return ok != FALSE;
+bool setProcessNetworkPriority(uint32_t /*pid*/, uint32_t /*priority*/) {
+    // Win32 PROCESS_INFORMATION_CLASS has no network QoS policy class (the old 0x23
+    // value is invalid). Network prioritization is not available through this API;
+    // report failure instead of pretending it was applied.
+    return false;
 }
 // Power plan GUIDs
 const GUID POWER_HIGH_PERFORMANCE = {0x8c5e7fda,0xe8bf,0x4a96,{0x9a,0x85,0xa6,0xe2,0x3a,0x8c,0x63,0x5c}};
@@ -1749,24 +1760,24 @@ bool setActivePowerPlan(const GUID& schemeGuid) {
 }
 bool setSystemFileCacheSize(uint64_t minBytes, uint64_t maxBytes) {
     if(!cacheNtDll()) return false;
-    // SystemMemoryListInformation / SystemMemoryCompressionInformation /
-    // SystemFileCacheInformation are guarded by SeProfileSingleProcessPrivilege
-    // (SeLockMemoryPrivilege is NOT granted by default and was the wrong one).
+    if(minBytes > maxBytes) return false;
+    // SystemFileCacheInformation (0x15) requires SeIncreaseQuotaPrivilege
+    // (and SeProfileSingleProcessPrivilege on some builds).
     ScopedPrivilege profilePriv(SE_PROF_SINGLE_PROCESS_NAME);
     ScopedPrivilege quotaPriv(SE_INCREASE_QUOTA_NAME);
-    struct { SIZE_T MinimumWorkingSet; SIZE_T MaximumWorkingSet; } info;
+    SystemFileCacheInfo info{};
     info.MinimumWorkingSet = static_cast<SIZE_T>(minBytes);
     info.MaximumWorkingSet = static_cast<SIZE_T>(maxBytes);
-    LONG status = s_NtSetSystemInformation(SystemFileCacheInformation, &info, sizeof(info));
+    LONG status = s_NtSetSystemInformation(SystemFileCacheInformationClass, &info, sizeof(info));
     return status == 0;
 }
 bool getSystemFileCacheLimits(uint64_t& minBytes, uint64_t& maxBytes) {
     if(!cacheNtDll()) return false;
-    struct { SIZE_T Min; SIZE_T Max; SIZE_T Faults; SIZE_T MinWS; SIZE_T MaxWS; SIZE_T Unused[7]; } buf{};
+    SystemFileCacheInfo info{};
     ULONG retLen = 0;
-    if(s_NtQuerySystemInformation(SystemCacheInformation, &buf, sizeof(buf), &retLen) != 0) return false;
-    minBytes = static_cast<uint64_t>(buf.Min);
-    maxBytes = static_cast<uint64_t>(buf.Max);
+    if(s_NtQuerySystemInformation(SystemFileCacheInformationClass, &info, sizeof(info), &retLen) != 0) return false;
+    minBytes = static_cast<uint64_t>(info.MinimumWorkingSet);
+    maxBytes = static_cast<uint64_t>(info.MaximumWorkingSet);
     return true;
 }
 uint32_t getStandbyListPriority() {
@@ -1774,8 +1785,19 @@ uint32_t getStandbyListPriority() {
     (void)info;
     return 5;
 }
+namespace {
+// Purge only the low-priority standby list (command 5) instead of evicting all
+// cached pages. Requires SeProfileSingleProcessPrivilege.
+bool purgeLowPriorityStandby() {
+    if(!cacheNtDll()) return false;
+    ScopedPrivilege profilePriv(SE_PROF_SINGLE_PROCESS_NAME);
+    struct { DWORD ListCommand; } cmd;
+    cmd.ListCommand = MemoryListLowPriorityStandby;
+    return s_NtSetSystemInformation(SystemMemoryListInformation, &cmd, sizeof(cmd)) == 0;
+}
+}
 bool selectiveStandbyClean(uint32_t maxPriority) {
-    (void)maxPriority;
+    if(maxPriority == 0) return false;
     auto entries = Process::ProcessCache::instance().processes();
     uint32_t selfPid = GetCurrentProcessId();
     HWND fgHwnd = GetForegroundWindow();
@@ -1783,28 +1805,28 @@ bool selectiveStandbyClean(uint32_t maxPriority) {
     if(fgHwnd) GetWindowThreadProcessId(fgHwnd, &fgPid);
     auto now = std::chrono::steady_clock::now();
     bool anyTrimmed = false;
+    std::vector<std::pair<uint32_t, int>> changedPriorities;
     for(const auto& e : entries) {
         if(e.pid == selfPid || e.pid <= 4) continue;
         if(e.workingSet == 0) continue;
+        if(e.lastWsChangeTime.time_since_epoch().count() <= 0) continue; // unknown age: not safe to treat as idle
         double idleSec = std::chrono::duration<double>(now - e.lastWsChangeTime).count();
         bool isForeground = (e.pid == fgPid);
         bool isLarge = (e.workingSet > 500ULL * 1024 * 1024);
-        bool isIdle = (idleSec > 120.0);
-        if(isForeground || (isLarge && !isIdle)) {
-            setProcessPagePriority(e.pid, Constants::PAGE_PRIORITY_NORMAL);
-            continue;
+        bool isIdle = (idleSec > 120.0) && !isForeground && !isLarge;
+        if(!isIdle) continue; // never touch active/foreground/large processes
+        int original = getProcessPagePriority(e.pid);
+        if(original < 0) original = Constants::PAGE_PRIORITY_NORMAL;
+        if(original != Constants::PAGE_PRIORITY_VERY_LOW) {
+            if(setProcessPagePriority(e.pid, Constants::PAGE_PRIORITY_VERY_LOW))
+                changedPriorities.emplace_back(e.pid, original);
         }
-        if(isIdle) {
-            setProcessPagePriority(e.pid, Constants::PAGE_PRIORITY_VERY_LOW);
-            if(trimProcessWorkingSet(e.pid)) anyTrimmed = true;
-        } else {
-            setProcessPagePriority(e.pid, Constants::PAGE_PRIORITY_LOW);
-        }
+        if(trimProcessWorkingSet(e.pid)) anyTrimmed = true;
     }
-    bool cleaned = clearStandbyList();
-    for(const auto& e : entries) {
-        if(e.pid == selfPid || e.pid <= 4) continue;
-        setProcessPagePriority(e.pid, Constants::PAGE_PRIORITY_NORMAL);
+    // Only evict low-priority standby pages; hot cache pages stay intact.
+    bool cleaned = purgeLowPriorityStandby();
+    for(const auto& [pid, original] : changedPriorities) {
+        setProcessPagePriority(pid, original);
     }
     return cleaned || anyTrimmed;
 }
@@ -1812,15 +1834,11 @@ bool standbyPriorityDistribution(uint32_t buckets[8]) {
     for(int i = 0; i < 8; i++) buckets[i] = 0;
     uint64_t fields[16]{};
     if(!queryMemoryListFields(fields, 16)) return false;
-    uint64_t totalStandby = fields[10];
-    uint64_t remaining = totalStandby;
-    if(remaining == 0) return true;
-    for(int i = 0; i < 7 && remaining > 0; i++) {
-        uint64_t chunk = remaining / (8 - i);
-        buckets[i] = static_cast<uint32_t>(chunk > UINT32_MAX ? UINT32_MAX : chunk);
-        remaining -= chunk < remaining ? chunk : remaining;
+    // fields[5..12] are the per-priority standby page counts.
+    for(int i = 0; i < 8; i++) {
+        uint64_t pages = fields[5 + i];
+        buckets[i] = static_cast<uint32_t>(pages > UINT32_MAX ? UINT32_MAX : pages);
     }
-    buckets[7] = static_cast<uint32_t>(remaining > UINT32_MAX ? UINT32_MAX : remaining);
     return true;
 }
 bool setProcessEfficiencyMode(HANDLE hProcess, bool enabled) {
@@ -1839,25 +1857,25 @@ bool setProcessEfficiencyMode(uint32_t pid, bool enabled) {
     return ok;
 }
 bool gentleStandbyClean(uint64_t chunkSizeBytes, int maxChunks) {
+    if(chunkSizeBytes == 0 || maxChunks <= 0) return false;
     uint64_t totalStandby = getStandbyMemorySize();
     if(totalStandby < 256ULL * 1024 * 1024) return false;
     double dq = getDiskQueueLength();
     if(dq > 1.0) return false;
     int chunks = std::min(maxChunks, static_cast<int>(totalStandby / chunkSizeBytes) + 1);
-    if(chunks <= 1) return clearStandbyList();
+    if(chunks <= 1) return selectiveStandbyClean(Constants::SL_STANDBY_PRIORITY_BELOW_NORMAL);
     auto entries = Process::ProcessCache::instance().processes();
     uint32_t selfPid = GetCurrentProcessId();
     HWND fgHwnd = GetForegroundWindow();
     DWORD fgPid = 0;
     if(fgHwnd) GetWindowThreadProcessId(fgHwnd, &fgPid);
     std::vector<uint32_t> idlePids;
-    std::vector<uint32_t> activePids;
     auto now = std::chrono::steady_clock::now();
     for(const auto& e : entries) {
         if(e.pid == selfPid || e.pid <= 4) continue;
+        if(e.lastWsChangeTime.time_since_epoch().count() <= 0) continue; // unknown age: keep active
         double idleSec = std::chrono::duration<double>(now - e.lastWsChangeTime).count();
-        if(e.pid == fgPid || idleSec < 60.0) { activePids.push_back(e.pid); }
-        else { idlePids.push_back(e.pid); }
+        if(e.pid != fgPid && idleSec >= 60.0) idlePids.push_back(e.pid);
     }
     bool cleaned = false;
     for(int chunk = 0; chunk < chunks; ++chunk) {
@@ -1865,16 +1883,22 @@ bool gentleStandbyClean(uint64_t chunkSizeBytes, int maxChunks) {
         if(dq > Constants::IO_DISK_QUEUE_SKIP_THRESHOLD) {
             break;
         }
-        for(uint32_t pid : activePids) setProcessPagePriority(pid, Constants::PAGE_PRIORITY_NORMAL);
         size_t start = chunk * idlePids.size() / chunks;
         size_t end = (chunk + 1) * idlePids.size() / chunks;
         if(end > idlePids.size()) end = idlePids.size();
+        std::vector<std::pair<uint32_t, int>> changed;
         for(size_t i = start; i < end; ++i) {
-            setProcessPagePriority(idlePids[i], Constants::PAGE_PRIORITY_VERY_LOW);
+            int original = getProcessPagePriority(idlePids[i]);
+            if(original < 0) original = Constants::PAGE_PRIORITY_NORMAL;
+            if(original != Constants::PAGE_PRIORITY_VERY_LOW &&
+               setProcessPagePriority(idlePids[i], Constants::PAGE_PRIORITY_VERY_LOW)) {
+                changed.emplace_back(idlePids[i], original);
+            }
         }
-        if(clearStandbyList()) cleaned = true;
-        for(size_t i = start; i < end; ++i) {
-            setProcessPagePriority(idlePids[i], Constants::PAGE_PRIORITY_NORMAL);
+        // Evict only low-priority standby pages for this phase.
+        if(purgeLowPriorityStandby()) cleaned = true;
+        for(const auto& [pid, original] : changed) {
+            setProcessPagePriority(pid, original);
         }
         if(chunk < chunks - 1) Sleep(500);
     }
@@ -1888,19 +1912,33 @@ struct MemoryFirewallEntry {
 };
 std::mutex s_firewallMutex;
 std::unordered_map<uint32_t, MemoryFirewallEntry> s_firewallEntries;
+// Clear all limit flags (including JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) before closing
+// a job handle so releasing a limit never terminates the assigned processes.
+void closeJobWithoutKill(HANDLE hJob) {
+    if(!hJob) return;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION zero{};
+    SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &zero, sizeof(zero));
+    CloseHandle(hJob);
+}
 }
 // Reap firewall entries whose process already exited (prevents handle accumulation).
 // Caller must hold s_firewallMutex.
 static void cleanupFirewallZombiesLocked() {
     for(auto it = s_firewallEntries.begin(); it != s_firewallEntries.end(); ) {
         HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, it->first);
-        bool dead = true;
+        bool dead = false;
         if(h) {
             dead = (WaitForSingleObject(h, 0) == WAIT_OBJECT_0);
             CloseHandle(h);
+        } else {
+            // Only ERROR_INVALID_PARAMETER means the PID no longer exists.
+            // ACCESS_DENIED (PPL/protected but alive) must NOT be treated as dead,
+            // otherwise closing a job with KILL_ON_JOB_CLOSE would kill a live process.
+            DWORD err = GetLastError();
+            dead = (err == ERROR_INVALID_PARAMETER);
         }
         if(dead) {
-            if(it->second.hJob) CloseHandle(it->second.hJob);
+            closeJobWithoutKill(it->second.hJob);
             it = s_firewallEntries.erase(it);
         } else {
             ++it;
@@ -1930,6 +1968,7 @@ bool setProcessMemoryLimit(uint32_t pid, uint64_t maxWorkingSetBytes, bool killO
             return false;
         }
         it->second.killOnViolation = killOnViolation;
+        it->second.maxWorkingSetBytes = maxWorkingSetBytes;
         CloseHandle(hProcess);
         return true;
     }
@@ -1958,7 +1997,7 @@ bool releaseProcessMemoryLimit(uint32_t pid) {
     std::lock_guard<std::mutex> lock(s_firewallMutex);
     auto it = s_firewallEntries.find(pid);
     if(it == s_firewallEntries.end()) return false;
-    if(it->second.hJob) CloseHandle(it->second.hJob);
+    closeJobWithoutKill(it->second.hJob);
     s_firewallEntries.erase(it);
     return true;
 }
@@ -1993,7 +2032,7 @@ bool quarantineMemoryLeak(uint32_t pid, uint64_t maxWorkingSetBytes) {
     }
     auto existing = s_firewallEntries.find(pid);
     if(existing != s_firewallEntries.end()) {
-        if(existing->second.hJob) CloseHandle(existing->second.hJob);
+        closeJobWithoutKill(existing->second.hJob);
     }
     MemoryFirewallEntry entry;
     entry.hJob = hJob;

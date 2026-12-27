@@ -4,6 +4,15 @@
 #include <QTimer>
 #include <QIcon>
 #include <QSettings>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QString>
+#include <algorithm>
+#include <cstdio>
+#include <vector>
 #include "shared/Constants.h"
 #include "shared/StartupMarker.h"
 #include <atomic>
@@ -13,7 +22,9 @@
 #include <windows.h>
 #include <psapi.h>
 #include <dbghelp.h>
+#ifdef _MSC_VER
 #pragma comment(lib, "psapi.lib")
+#endif
 #include "core/Logger.h"
 #include "ntapi/FluxNTAPI.h"
 #include "core/FluxCore.h"
@@ -32,6 +43,7 @@
 #include "classifier/FluxClassifier.h"
 #include "ui/MainWindow.h"
 #include "benchmark/BenchmarkRunner.h"
+#include "io/ConfigIO.h"
 using RAMFlux::Core::Logger;
 using RAMFlux::markStartup;
 static std::atomic<bool> g_running{
@@ -101,48 +113,308 @@ LONG WINAPI crashHandler(EXCEPTION_POINTERS* ex) {
     TerminateProcess(GetCurrentProcess(), 1);
     return EXCEPTION_EXECUTE_HANDLER;
 }
-int main(int argc, char* argv[]) {    bool headless = false;    bool cleanOnce = false;    bool reportOnce = false;    bool jsonReport = false;    bool optimizeOnce = false;    bool onceFlag = false;    bool showHelp = false;    bool benchmarkMode = false;    int benchBaseline = 60;    int benchPostOpt = 120;    int benchPressure = 30;    bool benchSkipPressure = false;    std::string benchOutput = ".\\benchmark_results";
-    for(int i = 1; i < argc; ++i) {        std::string arg(argv[i]);
-    if(arg == "--headless" || arg == "--silent" || arg == "-h" || arg == "--daemon") {            headless = true;        } else if(arg == "--clean" || arg == "-c") {            cleanOnce = true;        } else if(arg == "--report" || arg == "-r") {            reportOnce = true;        } else if(arg == "--json" || arg == "-j") {            jsonReport = true;        } else if(arg == "--optimize") {            optimizeOnce = true;            headless = true;        } else if(arg == "--once") {            onceFlag = true;            headless = true;        } else if(arg == "--help" || arg == "--usage") {            showHelp = true;        } else if(arg == "--benchmark" || arg == "-b") {            benchmarkMode = true;            auto readIntArg = [&](int& dst, int lo, int hi) {                if(i + 1 < argc && argv[i+1][0] != '-') {                    try { dst = std::max(lo, std::min(hi, std::stoi(argv[++i]))); }                    catch(...) { /* keep default on malformed argument */ }                }            };            readIntArg(benchBaseline, 5, 600);            readIntArg(benchPostOpt, 5, 600);        } else if(arg == "--bench-no-pressure") {            benchSkipPressure = true;        } else if(arg == "--bench-output" && i + 1 < argc) {            benchOutput = argv[++i];        }    }
-    if(showHelp) {
+namespace {
+
+struct CliOptions {
+    bool headless{false};
+    bool cleanOnce{false};
+    bool reportOnce{false};
+    bool jsonReport{false};
+    bool optimizeOnce{false};
+    bool onceFlag{false};
+    bool showHelp{false};
+    bool benchmarkMode{false};
+    int benchBaseline{60};
+    int benchPostOpt{120};
+    int benchPressure{30};
+    bool benchSkipPressure{false};
+    std::string benchOutput{".\\benchmark_results"};
+    bool statusOnce{false};
+    bool profileSet{false};
+    std::string profileArg;
+    int configOp{0}; // 1 = show, 2 = set
+    std::string configKey;
+    std::string configValue;
+    std::string exportPath;
+};
+
+int findProfileIndex(const QString& value) {
+    const QString v = value.trimmed();
+    bool ok = false;
+    int n = v.toInt(&ok);
+    if(ok) return (n >= 0 && n <= 5) ? n : -1;
+    for(int i = 0; i <= 5; ++i) {
+        if(v.compare(QString::fromLatin1(RAMFlux::Constants::ProfileNames[i]), Qt::CaseInsensitive) == 0)
+            return i;
+    }
+    return -1;
+}
+
+bool isBoolSettingKey(const QString& key) {
+    static const char* const keys[] = {
+        "autooptimize", "gamemode", "miningmode", "aiheuristics", "autogamedetect",
+        "startminimized", "notifyclean", "areastandby", "areamodified", "areaworkingset",
+        "areafilecache", "areacombined", "areadefrag", "probalance", "startupoptimize",
+        "rulesenabled", "watchdogenabled"
+    };
+    for(const char* k : keys) {
+        if(key == QLatin1String(k)) return true;
+    }
+    return false;
+}
+
+bool parseBoolSetting(const QString& value, bool& out) {
+    const QString v = value.trimmed().toLower();
+    if(v == "true" || v == "1" || v == "yes" || v == "on") { out = true; return true; }
+    if(v == "false" || v == "0" || v == "no" || v == "off") { out = false; return true; }
+    return false;
+}
+
+bool parseClampedIntSetting(const QString& key, const QString& value, int& out) {
+    struct IntRange { const char* key; int lo; int hi; };
+    static const IntRange ranges[] = {
+        {"profileindex", 0, 5}, {"profile", 0, 5}, {"themeindex", 0, 2},
+        {"scheduleindex", 0, 7}, {"pollinginterval", 200, 5000},
+        {"leakthreshold", 50, 2000}, {"freememthresholdgb", 1, 16},
+        {"probalancememmb", 128, 4096}, {"startupdelaysec", 10, 300}
+    };
+    for(const auto& r : ranges) {
+        if(key == QLatin1String(r.key)) {
+            bool ok = false;
+            const int n = value.trimmed().toInt(&ok);
+            if(!ok) return false;
+            out = std::clamp(n, r.lo, r.hi);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isInternalConfigKey(const QString& key) {
+    const QString k = key.toLower();
+    return k.startsWith("processrules") || k.startsWith("qosrules") || k.startsWith("qosenabled");
+}
+
+QString canonicalSettingKey(const QString& keyLower) {
+    struct KeyMap { const char* lower; const char* canonical; };
+    static const KeyMap keys[] = {
+        {"autooptimize", "autoOptimize"}, {"gamemode", "gameMode"}, {"miningmode", "miningMode"},
+        {"aiheuristics", "aiHeuristics"}, {"autogamedetect", "autoGameDetect"},
+        {"startminimized", "startMinimized"}, {"notifyclean", "notifyClean"},
+        {"areastandby", "areaStandby"}, {"areamodified", "areaModified"},
+        {"areaworkingset", "areaWorkingSet"}, {"areafilecache", "areaFileCache"},
+        {"areacombined", "areaCombined"}, {"areadefrag", "areaDefrag"},
+        {"probalance", "proBalance"}, {"startupoptimize", "startupOptimize"},
+        {"rulesenabled", "rulesEnabled"}, {"watchdogenabled", "watchdogEnabled"},
+        {"profileindex", "profileIndex"}, {"profile", "profile"},
+        {"themeindex", "themeIndex"}, {"scheduleindex", "scheduleIndex"},
+        {"pollinginterval", "pollingInterval"}, {"leakthreshold", "leakThreshold"},
+        {"freememthresholdgb", "freeMemThresholdGB"}, {"probalancememmb", "proBalanceMemMB"},
+        {"startupdelaysec", "startupDelaySec"}
+    };
+    for(const auto& k : keys) {
+        if(keyLower == QLatin1String(k.lower)) return QString::fromLatin1(k.canonical);
+    }
+    return keyLower;
+}
+
+void printJson(const QJsonObject& obj) {
+    const QByteArray out = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    fprintf(stdout, "%s\n", out.constData());
+    fflush(stdout);
+}
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+    CliOptions opt;
+    for(int i = 1; i < argc; ++i) {
+        const std::string arg(argv[i]);
+        if(arg == "--headless" || arg == "--silent" || arg == "-h" || arg == "--daemon") {
+            opt.headless = true;
+        } else if(arg == "--clean" || arg == "-c") {
+            opt.cleanOnce = true;
+        } else if(arg == "--report" || arg == "-r") {
+            opt.reportOnce = true;
+        } else if(arg == "--json" || arg == "-j") {
+            opt.jsonReport = true;
+        } else if(arg == "--optimize") {
+            opt.optimizeOnce = true;
+            opt.headless = true;
+        } else if(arg == "--once") {
+            opt.onceFlag = true;
+            opt.headless = true;
+        } else if(arg == "--status") {
+            opt.statusOnce = true;
+            opt.headless = true;
+        } else if(arg == "--help" || arg == "--usage") {
+            opt.showHelp = true;
+        } else if(arg == "--profile") {
+            if(i + 1 < argc) {
+                opt.profileSet = true;
+                opt.profileArg = argv[++i];
+                opt.headless = true;
+            } else {
+                fprintf(stderr, "Missing value for --profile\n");
+                return 2;
+            }
+        } else if(arg == "--config") {
+            if(i + 1 < argc && std::string(argv[i + 1]) == "set") {
+                if(i + 3 < argc) {
+                    opt.configOp = 2;
+                    opt.configKey = argv[i + 2];
+                    opt.configValue = argv[i + 3];
+                    i += 3;
+                    opt.headless = true;
+                } else {
+                    fprintf(stderr, "Usage: --config set <key> <value>\n");
+                    return 2;
+                }
+            } else {
+                if(i + 1 < argc && std::string(argv[i + 1]) == "show") ++i;
+                opt.configOp = 1;
+                opt.headless = true;
+            }
+        } else if(arg == "--export") {
+            if(i + 1 < argc) {
+                opt.exportPath = argv[++i];
+                opt.headless = true;
+            } else {
+                fprintf(stderr, "Missing path for --export\n");
+                return 2;
+            }
+        } else if(arg == "--benchmark" || arg == "-b") {
+            opt.benchmarkMode = true;
+            auto readIntArg = [&](int& dst, int lo, int hi) {
+                if(i + 1 < argc && argv[i + 1][0] != '-') {
+                    try { dst = std::max(lo, std::min(hi, std::stoi(argv[++i]))); }
+                    catch(...) { /* keep default on malformed argument */ }
+                }
+            };
+            readIntArg(opt.benchBaseline, 5, 600);
+            readIntArg(opt.benchPostOpt, 5, 600);
+        } else if(arg == "--bench-no-pressure") {
+            opt.benchSkipPressure = true;
+        } else if(arg == "--bench-output" && i + 1 < argc) {
+            opt.benchOutput = argv[++i];
+        }
+    }
+    if(opt.onceFlag && !opt.cleanOnce && !opt.optimizeOnce && !opt.reportOnce && !opt.benchmarkMode
+        && !opt.statusOnce && !opt.profileSet && opt.configOp == 0 && opt.exportPath.empty()) {
+        // A bare --once is treated as a one-shot report so it never hangs in daemon mode.
+        opt.reportOnce = true;
+    }
+    if(opt.showHelp) {
         fprintf(stdout, "RAMFlux %s - Intelligent Memory Orchestrator\n", RAMFlux::Constants::APP_VERSION);
         fprintf(stdout, "Usage: RAMFlux [options]\n");
         fprintf(stdout, "  --headless, -h         Run without GUI\n");
         fprintf(stdout, "  --optimize             One-shot intelligent optimize (headless, uses priority-aware standby)\n");
         fprintf(stdout, "  --clean, -c            One-shot deep clean\n");
         fprintf(stdout, "  --report, -r           Print memory report and exit\n");
-        fprintf(stdout, "  --json, -j             JSON output (with --report or --optimize)\n");
+        fprintf(stdout, "  --status               Print status summary and exit\n");
+        fprintf(stdout, "  --json, -j             JSON output (report/status/optimize/benchmark/config/profile/export)\n");
         fprintf(stdout, "  --once                 Exit after one operation (with --optimize/--clean)\n");
-        fprintf(stdout, "  --benchmark, -b        Run benchmark\n");
+        fprintf(stdout, "  --profile <n|name>     Switch active profile (0-5 or economy/balanced/performance/gaming/mining/custom)\n");
+        fprintf(stdout, "  --config [show]        Print persisted settings\n");
+        fprintf(stdout, "  --config set <k> <v>   Persist a setting value (restart required to apply)\n");
+        fprintf(stdout, "  --export <file>        Export configuration JSON and exit\n");
+        fprintf(stdout, "  --benchmark, -b        Run benchmark (append --json for JSON on stdout)\n");
         fprintf(stdout, "  --help                 Show this help\n");
         return 0;
-    }        SetUnhandledExceptionFilter(crashHandler);
+    }
+
+    SetUnhandledExceptionFilter(crashHandler);
     SetErrorMode(SEM_FAILCRITICALERRORS);
     // DLL hijacking hardening: must run before QApplication/Qt plugin loads.
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     SetDllDirectoryW(L"");
-    markStartup("Init begin");    QApplication app(argc, argv);        app.setApplicationName("RAMFlux");
-    app.setApplicationVersion(RAMFlux::Constants::APP_VERSION);    app.setOrganizationName("RAMFlux");    app.setWindowIcon(QIcon(":/app.ico"));
+    markStartup("Init begin");
+    QApplication app(argc, argv);
+    app.setApplicationName("RAMFlux");
+    app.setApplicationVersion(RAMFlux::Constants::APP_VERSION);
+    app.setOrganizationName("RAMFlux");
+    app.setWindowIcon(QIcon(":/app.ico"));
     Logger::instance().setLogFile("RAMFlux.log");
-    if(!headless) {        Logger::instance().info("[RAMFlux] Initializing GUI...");    }    markStartup("Register modules");    auto& core = RAMFlux::Core::FluxCore::instance();    core.moduleManager().registerModule(        std::make_unique<RAMFlux::Telemetry::FluxTelemetry>());    core.moduleManager().registerModule(        std::make_unique<RAMFlux::Cleaner::FluxCleaner>());    core.moduleManager().registerModule(        std::make_unique<RAMFlux::Optimizer::FluxOptimizer>());    core.moduleManager().registerModule(        std::make_unique<RAMFlux::Scheduler::FluxScheduler>());    core.moduleManager().registerModule(        std::make_unique<RAMFlux::Analyzer::FluxProcessAnalyzer>());        core.moduleManager().registerModule(
-        std::make_unique<RAMFlux::GameMode::FluxGameMode>());
-    core.moduleManager().registerModule(
-        std::make_unique<RAMFlux::Mining::FluxMiningMode>());
-    core.moduleManager().registerModule(
-        std::make_unique<RAMFlux::Profiles::ProfileManager>());    core.moduleManager().registerModule(        std::make_unique<RAMFlux::LeakHunter::LeakHunter>());
-    core.moduleManager().registerModule(
-        std::make_unique<RAMFlux::AI::HeuristicEngine>());
-    core.moduleManager().registerModule(
-        std::make_unique<RAMFlux::Rules::ProcessRulesEngine>());
-    core.moduleManager().registerModule(
-        std::make_unique<RAMFlux::Classifier::FluxClassifier>());
-    core.moduleManager().registerModule(
-        std::make_unique<RAMFlux::Plugins::PluginManager>());
-    core.moduleManager().registerModule(
-        std::make_unique<RAMFlux::Power::PowerManager>());
-    markStartup("All modules registered");    if(!core.bootstrap()) {
-return 1;    }    if(cleanOnce) {        Logger::instance().info("[RAMFlux] Running one-shot clean (--clean)");        auto* cleaner = dynamic_cast<RAMFlux::Cleaner::FluxCleaner*>(            core.moduleManager().getModule("FluxCleaner"));        if(cleaner) {            bool ok = cleaner->deepClean();            Logger::instance().info(std::string("[RAMFlux] Clean ") + (ok ? "completed" : "failed (cooldown)"));        }        core.shutdown();        return 0;    }
-    if(optimizeOnce) {
+    if(!opt.headless) {
+        Logger::instance().info("[RAMFlux] Initializing GUI...");
+    }
+
+    // Single-instance guard for the GUI: a second launch asks the running window to show
+    // itself instead of spawning a duplicate scheduler/cleaner/QoS enforcer. CLI one-shots
+    // (--report, --benchmark, etc.) are intentionally not blocked by this lock.
+    const bool guiMode = !opt.headless && !opt.cleanOnce && !opt.optimizeOnce && !opt.benchmarkMode
+        && !opt.reportOnce && !opt.statusOnce && !opt.profileSet && opt.configOp == 0
+        && opt.exportPath.empty();
+    QLocalServer* instanceServer = nullptr;
+    if(guiMode) {
+        const QString instanceName = QStringLiteral("RAMFlux-UI-%1")
+            .arg(qEnvironmentVariable("USERNAME", QStringLiteral("default")));
+        QLocalSocket probe;
+        probe.connectToServer(instanceName);
+        if(probe.waitForConnected(300)) {
+            probe.write("show\n");
+            probe.flush();
+            probe.waitForBytesWritten(300);
+            return 0;
+        }
+        QLocalServer::removeServer(instanceName);
+        instanceServer = new QLocalServer(&app);
+        if(!instanceServer->listen(instanceName)) {
+            Logger::instance().warn(std::string("[RAMFlux] Single-instance server failed: ")
+                + instanceServer->errorString().toStdString());
+            delete instanceServer;
+            instanceServer = nullptr;
+        }
+    }
+
+    markStartup("Register modules");
+    auto& core = RAMFlux::Core::FluxCore::instance();
+    core.moduleManager().registerModule(std::make_unique<RAMFlux::Telemetry::FluxTelemetry>());
+    core.moduleManager().registerModule(std::make_unique<RAMFlux::Cleaner::FluxCleaner>());
+    core.moduleManager().registerModule(std::make_unique<RAMFlux::Optimizer::FluxOptimizer>());
+    core.moduleManager().registerModule(std::make_unique<RAMFlux::Scheduler::FluxScheduler>());
+    core.moduleManager().registerModule(std::make_unique<RAMFlux::Analyzer::FluxProcessAnalyzer>());
+    core.moduleManager().registerModule(std::make_unique<RAMFlux::GameMode::FluxGameMode>());
+    core.moduleManager().registerModule(std::make_unique<RAMFlux::Mining::FluxMiningMode>());
+    core.moduleManager().registerModule(std::make_unique<RAMFlux::Profiles::ProfileManager>());
+    core.moduleManager().registerModule(std::make_unique<RAMFlux::LeakHunter::LeakHunter>());
+    core.moduleManager().registerModule(std::make_unique<RAMFlux::AI::HeuristicEngine>());
+    core.moduleManager().registerModule(std::make_unique<RAMFlux::Rules::ProcessRulesEngine>());
+    core.moduleManager().registerModule(std::make_unique<RAMFlux::Classifier::FluxClassifier>());
+    core.moduleManager().registerModule(std::make_unique<RAMFlux::Plugins::PluginManager>());
+    core.moduleManager().registerModule(std::make_unique<RAMFlux::Power::PowerManager>());
+    markStartup("All modules registered");
+    if(!core.bootstrap()) {
+        return 1;
+    }
+    // Apply the persisted AI heuristics toggle in every mode (CLI/headless included);
+    // the GUI re-applies it in MainWindow::loadSavedSettings once settings are visible.
+    {
+        QSettings s(QSettings::IniFormat, QSettings::UserScope, "RAMFlux", "RAMFlux");
+        auto* heuristic = dynamic_cast<RAMFlux::AI::HeuristicEngine*>(
+            core.moduleManager().getModule("HeuristicEngine"));
+        if(heuristic) heuristic->setEnabled(s.value("aiHeuristics", true).toBool());
+    }
+
+    if(opt.cleanOnce) {
+        Logger::instance().info("[RAMFlux] Running one-shot clean (--clean)");
+        auto* cleaner = dynamic_cast<RAMFlux::Cleaner::FluxCleaner*>(
+            core.moduleManager().getModule("FluxCleaner"));
+        bool ok = false;
+        if(cleaner) {
+            ok = cleaner->deepClean();
+            Logger::instance().info(std::string("[RAMFlux] Clean ") + (ok ? "completed" : "failed (cooldown)"));
+        }
+        if(opt.jsonReport) {
+            QJsonObject out;
+            out["cleaned"] = ok;
+            printJson(out);
+        }
+        core.shutdown();
+        return 0;
+    }
+
+    if(opt.optimizeOnce) {
         Logger::instance().info("[RAMFlux] Running one-shot intelligent optimize (--optimize)");
         // Wait for telemetry to populate (MemoryCollector interval ~1s)
         std::this_thread::sleep_for(std::chrono::seconds(3));
@@ -159,33 +431,51 @@ return 1;    }    if(cleanOnce) {        Logger::instance().info("[RAMFlux] Runn
             if(!ok) ok = cleaner->trimColdPages();
             uint64_t after = RAMFlux::NtApi::getStandbyMemorySize();
             recovered = (before > after) ? (before - after) : 0;
-            if(jsonReport) {
-                fprintf(stdout, "{\"optimized\":%s,\"recoveredMB\":%llu,\"pressure\":%llu,\"standbyMB\":%llu}\n",
-                    ok ? "true" : "false",
-                    static_cast<unsigned long long>(recovered / (1024*1024)),
-                    static_cast<unsigned long long>(snap.pressureScore),
-                    static_cast<unsigned long long>(snap.standbyMemory / (1024*1024)));
+            if(opt.jsonReport) {
+                QJsonObject out;
+                out["optimized"] = ok;
+                out["recoveredMB"] = static_cast<qint64>(recovered / (1024 * 1024));
+                out["pressure"] = static_cast<qint64>(snap.pressureScore);
+                out["standbyMB"] = static_cast<qint64>(snap.standbyMemory / (1024 * 1024));
+                printJson(out);
             } else {
                 Logger::instance().info(std::string("[RAMFlux] Optimize ") + (ok ? "completed" : "skipped")
-                    + ", recovered " + std::to_string(recovered / (1024*1024)) + " MB");
+                    + ", recovered " + std::to_string(recovered / (1024 * 1024)) + " MB");
             }
         }
         core.shutdown();
         return 0;
-    }    if(benchmarkMode) {
+    }
+
+    if(opt.benchmarkMode) {
         Logger::instance().info("[RAMFlux] Running benchmark mode");
         RAMFlux::Benchmark::BenchmarkConfig cfg;
-        cfg.baselineDurationSec = benchBaseline;
-        cfg.postOptDurationSec = benchPostOpt;
-        cfg.pressureDurationSec = benchPressure;
-        cfg.skipPressure = benchSkipPressure;
-        cfg.outputDir = benchOutput;
+        cfg.baselineDurationSec = opt.benchBaseline;
+        cfg.postOptDurationSec = opt.benchPostOpt;
+        cfg.pressureDurationSec = opt.benchPressure;
+        cfg.skipPressure = opt.benchSkipPressure;
+        cfg.outputDir = opt.benchOutput;
         RAMFlux::Benchmark::BenchmarkRunner runner(cfg);
-        if(runner.run()) {
+        const bool ok = runner.run();
+        if(ok) {
             runner.generateReport();
             auto& r = runner.report();
             Logger::instance().info(std::string("[RAMFlux] Benchmark complete — Efficiency Score: ") + std::to_string(r.efficiencyScore) + "/100");
-            if(!jsonReport) {
+            if(opt.jsonReport) {
+                QJsonObject out;
+                out["appVersion"] = QString::fromStdString(r.appVersion);
+                out["timestamp"] = QString::fromStdString(r.timestamp);
+                out["efficiencyScore"] = r.efficiencyScore;
+                out["freeMemImprovementPct"] = r.freeMemImprovementPct;
+                out["standbyReductionPct"] = r.standbyReductionPct;
+                out["hardFaultChangePct"] = r.hardFaultChangePct;
+                out["pressureReductionPct"] = r.pressureReductionPct;
+                out["avgMemoryRecoveredGB"] = r.avgMemoryRecoveredGB;
+                out["avgStandbyReductionGB"] = r.avgStandbyReductionGB;
+                out["totalBytesRecovered"] = static_cast<qint64>(r.totalBytesRecovered);
+                out["outputDir"] = QString::fromStdString(cfg.outputDir);
+                printJson(out);
+            } else {
                 Logger::instance().info("=== RAMFlux Benchmark Summary ===");
                 Logger::instance().info(std::string("Efficiency Score:     ") + std::to_string(r.efficiencyScore) + " / 100");
                 Logger::instance().info(std::string("Free RAM Improvement: ") + std::to_string(r.freeMemImprovementPct) + "%");
@@ -197,9 +487,290 @@ return 1;    }    if(cleanOnce) {        Logger::instance().info("[RAMFlux] Runn
             }
         } else {
             Logger::instance().error("[RAMFlux] Benchmark failed");
+            if(opt.jsonReport) {
+                QJsonObject out;
+                out["error"] = "benchmark_failed";
+                printJson(out);
+            }
+        }
+        core.shutdown();
+        return ok ? 0 : 1;
+    }
+
+    if(opt.profileSet) {
+        const QString requested = QString::fromStdString(opt.profileArg);
+        const int idx = findProfileIndex(requested);
+        if(idx < 0) {
+            fprintf(stderr, "Invalid profile '%s'. Use 0-5 or economy/balanced/performance/gaming/mining/custom.\n",
+                opt.profileArg.c_str());
+            core.shutdown();
+            return 2;
+        }
+        auto* pm = dynamic_cast<RAMFlux::Profiles::ProfileManager*>(
+            core.moduleManager().getModule("ProfileManager"));
+        if(pm) pm->setProfile(static_cast<RAMFlux::Constants::ProfileType>(idx));
+        QSettings s(QSettings::IniFormat, QSettings::UserScope, "RAMFlux", "RAMFlux");
+        s.setValue("profileIndex", idx);
+        s.setValue("profile", idx);
+        s.sync();
+        const char* name = RAMFlux::Constants::ProfileNames[idx];
+        if(opt.jsonReport) {
+            QJsonObject out;
+            out["profileIndex"] = idx;
+            out["profileName"] = QString::fromLatin1(name);
+            printJson(out);
+        } else {
+            fprintf(stdout, "Profile set to %s (%d)\n", name, idx);
+            fflush(stdout);
         }
         core.shutdown();
         return 0;
-    }    if(reportOnce) {        using namespace RAMFlux::NtApi;        MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms); GlobalMemoryStatusEx(&ms);        PERFORMANCE_INFORMATION pi{}; pi.cb = sizeof(pi); GetPerformanceInfo(&pi, sizeof(pi));        auto pm = getPhysicalMemoryBreakdown();        FILE* out = stdout;        if(jsonReport) {            fprintf(out, "{\"totalGB\":%.2f,\"usedGB\":%.2f,\"freeGB\":%.2f,\"loadPct\":%llu,",                    ms.ullTotalPhys / 1.0e9, (ms.ullTotalPhys - ms.ullAvailPhys) / 1.0e9, ms.ullAvailPhys / 1.0e9,                    static_cast<unsigned long long>(ms.dwMemoryLoad));            fprintf(out, "\"standbyGB\":%.2f,\"compressedGB\":%.2f,\"modifiedGB\":%.2f,",                    getStandbyMemorySize() / 1.0e9, getCompressedMemorySize() / 1.0e9, getTotalModifiedMemory() / 1.0e9);            fprintf(out, "\"pages\":{\"total\":%llu,\"active\":%llu,\"standby\":%llu,\"modified\":%llu,\"free\":%llu,\"zero\":%llu,\"bad\":%llu}}\n",                    static_cast<unsigned long long>(pm.totalPages), static_cast<unsigned long long>(pm.activePages),                    static_cast<unsigned long long>(pm.standbyPages), static_cast<unsigned long long>(pm.modifiedPages),                    static_cast<unsigned long long>(pm.freePages), static_cast<unsigned long long>(pm.zeroPages),                    static_cast<unsigned long long>(pm.badPages));        } else {            fprintf(out, "=== RAMFlux Memory Report ===\n");            fprintf(out, "Total:  %.2f GB\n", ms.ullTotalPhys / 1.0e9);            fprintf(out, "Used:   %.2f GB  (%llu%%)\n", (ms.ullTotalPhys - ms.ullAvailPhys) / 1.0e9, static_cast<unsigned long long>(ms.dwMemoryLoad));            fprintf(out, "Free:   %.2f GB\n", ms.ullAvailPhys / 1.0e9);            fprintf(out, "Standby:   %.2f GB\n", getStandbyMemorySize() / 1.0e9);            fprintf(out, "Modified:  %.2f GB\n", getTotalModifiedMemory() / 1.0e9);            fprintf(out, "Compressed:%.2f GB\n", getCompressedMemorySize() / 1.0e9);            fprintf(out, "--- Physical Pages ---\n");            fprintf(out, "Active:  %llu\n", static_cast<unsigned long long>(pm.activePages));            fprintf(out, "Standby: %llu\n", static_cast<unsigned long long>(pm.standbyPages));            fprintf(out, "Modified:%llu\n", static_cast<unsigned long long>(pm.modifiedPages));            fprintf(out, "Free:    %llu\n", static_cast<unsigned long long>(pm.freePages));            fprintf(out, "Zero:    %llu\n", static_cast<unsigned long long>(pm.zeroPages));            fprintf(out, "Bad:     %llu\n", static_cast<unsigned long long>(pm.badPages));        }        fflush(out);        core.shutdown();        return 0;    }    if (headless) {        Logger::instance().info("[RAMFlux] Running in headless mode (--headless)");        std::signal(SIGINT, signalHandler);        std::signal(SIGTERM, signalHandler);        QTimer pollTimer;        pollTimer.setInterval(500);        QObject::connect(&pollTimer, &QTimer::timeout, [&]() {            if(!g_running.load()) QApplication::quit();        });        pollTimer.start();        app.exec();    } else {        markStartup("Creating MainWindow");        RAMFlux::UI::MainWindow mainWindow;        markStartup("MainWindow created");        QSettings s(QSettings::IniFormat, QSettings::UserScope, "RAMFlux", "RAMFlux");        bool startMinimized = s.value("startMinimized", false).toBool();        if(!startMinimized) { mainWindow.show(); }        markStartup("app.exec");        app.exec();    }    core.shutdown();    Logger::instance().info("[RAMFlux] Exiting");    return 0;}
+    }
 
+    if(opt.configOp != 0) {
+        QSettings s(QSettings::IniFormat, QSettings::UserScope, "RAMFlux", "RAMFlux");
+        if(opt.configOp == 1) {
+            const auto keys = s.allKeys();
+            if(opt.jsonReport) {
+                QJsonObject out;
+                for(const auto& k : keys) {
+                    if(isInternalConfigKey(k) || k.size() > 128) continue;
+                    out.insert(k, QJsonValue::fromVariant(s.value(k)));
+                }
+                printJson(out);
+            } else {
+                std::vector<QString> sorted(keys.begin(), keys.end());
+                std::sort(sorted.begin(), sorted.end(), [](const QString& a, const QString& b) {
+                    return a.compare(b, Qt::CaseInsensitive) < 0;
+                });
+                for(const auto& k : sorted) {
+                    if(isInternalConfigKey(k) || k.size() > 128) continue;
+                    fprintf(stdout, "%s=%s\n", k.toUtf8().constData(), s.value(k).toString().toUtf8().constData());
+                }
+                fflush(stdout);
+            }
+            core.shutdown();
+            return 0;
+        }
+        const QString key = QString::fromStdString(opt.configKey);
+        const QString keyLower = key.toLower();
+        const QString value = QString::fromStdString(opt.configValue);
+        bool written = false;
+        QJsonValue jsonValue;
+        if(keyLower == "profileindex" || keyLower == "profile") {
+            const int idx = findProfileIndex(value);
+            if(idx >= 0) {
+                s.setValue("profileIndex", idx);
+                s.setValue("profile", idx);
+                auto* pm = dynamic_cast<RAMFlux::Profiles::ProfileManager*>(
+                    core.moduleManager().getModule("ProfileManager"));
+                if(pm) pm->setProfile(static_cast<RAMFlux::Constants::ProfileType>(idx));
+                jsonValue = idx;
+                written = true;
+            }
+        } else if(isBoolSettingKey(keyLower)) {
+            bool b = false;
+            if(parseBoolSetting(value, b)) {
+                s.setValue(canonicalSettingKey(keyLower), b);
+                jsonValue = b;
+                written = true;
+            }
+        } else {
+            int n = 0;
+            if(parseClampedIntSetting(keyLower, value, n)) {
+                s.setValue(canonicalSettingKey(keyLower), n);
+                jsonValue = n;
+                written = true;
+            }
+        }
+        if(!written) {
+            fprintf(stderr, "Unknown setting or invalid value: %s=%s\n", opt.configKey.c_str(), opt.configValue.c_str());
+            core.shutdown();
+            return 2;
+        }
+        s.sync();
+        if(opt.jsonReport) {
+            QJsonObject out;
+            out["setting"] = keyLower;
+            out["value"] = jsonValue;
+            printJson(out);
+        } else {
+            fprintf(stdout, "%s updated (restart required to apply)\n", keyLower.toUtf8().constData());
+            fflush(stdout);
+        }
+        core.shutdown();
+        return 0;
+    }
 
+    if(!opt.exportPath.empty()) {
+        auto data = RAMFlux::IO::collectExportData();
+        const QString path = QString::fromLocal8Bit(opt.exportPath.c_str());
+        const bool ok = RAMFlux::IO::exportToFile(data, path);
+        if(ok) {
+            Logger::instance().info("[RAMFlux] Configuration exported to " + opt.exportPath);
+        } else {
+            Logger::instance().error("[RAMFlux] Failed to export configuration to " + opt.exportPath);
+        }
+        if(opt.jsonReport) {
+            QJsonObject out;
+            out["exported"] = ok;
+            out["path"] = path;
+            out["rules"] = static_cast<int>(data.rules.size());
+            out["qosRules"] = static_cast<int>(data.qosRules.size());
+            printJson(out);
+        } else if(ok) {
+            fprintf(stdout, "Configuration exported to %s\n", opt.exportPath.c_str());
+            fflush(stdout);
+        } else {
+            fprintf(stderr, "Failed to export configuration to %s\n", opt.exportPath.c_str());
+        }
+        core.shutdown();
+        return ok ? 0 : 1;
+    }
+
+    if(opt.statusOnce) {
+        using namespace RAMFlux::NtApi;
+        MEMORYSTATUSEX ms{};
+        ms.dwLength = sizeof(ms);
+        GlobalMemoryStatusEx(&ms);
+        auto* telemetry = dynamic_cast<RAMFlux::Telemetry::FluxTelemetry*>(
+            core.moduleManager().getModule("FluxTelemetry"));
+        auto snap = telemetry ? telemetry->lastSnapshot() : RAMFlux::Telemetry::MemorySnapshot{};
+        auto* profileMgr = dynamic_cast<RAMFlux::Profiles::ProfileManager*>(
+            core.moduleManager().getModule("ProfileManager"));
+        int profileIdx = profileMgr ? static_cast<int>(profileMgr->activeProfile()) : 1;
+        if(profileIdx < 0 || profileIdx > 5) profileIdx = 1;
+        auto* heuristic = dynamic_cast<RAMFlux::AI::HeuristicEngine*>(
+            core.moduleManager().getModule("HeuristicEngine"));
+        const int qosRuleCount = heuristic ? static_cast<int>(heuristic->qos().rules().size()) : 0;
+        const bool qosEnabled = heuristic ? heuristic->qos().isEnabled() : false;
+        const bool heuristicsEnabled = heuristic ? heuristic->isEnabled() : false;
+        auto* rules = dynamic_cast<RAMFlux::Rules::ProcessRulesEngine*>(
+            core.moduleManager().getModule("ProcessRulesEngine"));
+        const int ruleCount = rules ? static_cast<int>(rules->allRules().size()) : 0;
+        QSettings s(QSettings::IniFormat, QSettings::UserScope, "RAMFlux", "RAMFlux");
+        const bool autoOptimize = s.value("autoOptimize", true).toBool();
+        const double totalGB = ms.ullTotalPhys / 1.0e9;
+        const double usedGB = (ms.ullTotalPhys - ms.ullAvailPhys) / 1.0e9;
+        const double freeGB = ms.ullAvailPhys / 1.0e9;
+        const double standbyGB = getStandbyMemorySize() / 1.0e9;
+        const double compressedGB = getCompressedMemorySize() / 1.0e9;
+        const double modifiedGB = getTotalModifiedMemory() / 1.0e9;
+        const char* profileName = RAMFlux::Constants::ProfileNames[profileIdx];
+        if(opt.jsonReport) {
+            QJsonObject out;
+            out["version"] = RAMFlux::Constants::APP_VERSION;
+            out["totalGB"] = totalGB;
+            out["usedGB"] = usedGB;
+            out["freeGB"] = freeGB;
+            out["loadPct"] = static_cast<qint64>(ms.dwMemoryLoad);
+            out["standbyGB"] = standbyGB;
+            out["compressedGB"] = compressedGB;
+            out["modifiedGB"] = modifiedGB;
+            out["pressureScore"] = static_cast<qint64>(snap.pressureScore);
+            out["activeProfile"] = profileIdx;
+            out["profileName"] = QString::fromLatin1(profileName);
+            out["autoOptimize"] = autoOptimize;
+            out["heuristicsEnabled"] = heuristicsEnabled;
+            out["rules"] = ruleCount;
+            out["qosRules"] = qosRuleCount;
+            out["qosEnabled"] = qosEnabled;
+            printJson(out);
+        } else {
+            fprintf(stdout, "RAMFlux %s status\n", RAMFlux::Constants::APP_VERSION);
+            fprintf(stdout, "Memory: total %.2f GB, used %.2f GB (%llu%%), free %.2f GB\n",
+                totalGB, usedGB, static_cast<unsigned long long>(ms.dwMemoryLoad), freeGB);
+            fprintf(stdout, "Pages: standby %.2f GB, compressed %.2f GB, modified %.2f GB\n",
+                standbyGB, compressedGB, modifiedGB);
+            fprintf(stdout, "Pressure score: %llu\n", static_cast<unsigned long long>(snap.pressureScore));
+            fprintf(stdout, "Profile: %s (%d)\n", profileName, profileIdx);
+            fprintf(stdout, "Auto-Optimize: %s | AI heuristics: %s | Rules: %d | QoS: %d rules (%s)\n",
+                autoOptimize ? "on" : "off", heuristicsEnabled ? "on" : "off",
+                ruleCount, qosRuleCount, qosEnabled ? "enabled" : "disabled");
+            fflush(stdout);
+        }
+        core.shutdown();
+        return 0;
+    }
+
+    if(opt.reportOnce) {
+        using namespace RAMFlux::NtApi;
+        MEMORYSTATUSEX ms{};
+        ms.dwLength = sizeof(ms);
+        GlobalMemoryStatusEx(&ms);
+        PERFORMANCE_INFORMATION pi{};
+        pi.cb = sizeof(pi);
+        GetPerformanceInfo(&pi, sizeof(pi));
+        auto pm = getPhysicalMemoryBreakdown();
+        FILE* out = stdout;
+        if(opt.jsonReport) {
+            fprintf(out, "{\"totalGB\":%.2f,\"usedGB\":%.2f,\"freeGB\":%.2f,\"loadPct\":%llu,",
+                ms.ullTotalPhys / 1.0e9, (ms.ullTotalPhys - ms.ullAvailPhys) / 1.0e9, ms.ullAvailPhys / 1.0e9,
+                static_cast<unsigned long long>(ms.dwMemoryLoad));
+            fprintf(out, "\"standbyGB\":%.2f,\"compressedGB\":%.2f,\"modifiedGB\":%.2f,",
+                getStandbyMemorySize() / 1.0e9, getCompressedMemorySize() / 1.0e9, getTotalModifiedMemory() / 1.0e9);
+            fprintf(out, "\"pages\":{\"total\":%llu,\"active\":%llu,\"standby\":%llu,\"modified\":%llu,\"free\":%llu,\"zero\":%llu,\"bad\":%llu}}\n",
+                static_cast<unsigned long long>(pm.totalPages), static_cast<unsigned long long>(pm.activePages),
+                static_cast<unsigned long long>(pm.standbyPages), static_cast<unsigned long long>(pm.modifiedPages),
+                static_cast<unsigned long long>(pm.freePages), static_cast<unsigned long long>(pm.zeroPages),
+                static_cast<unsigned long long>(pm.badPages));
+        } else {
+            fprintf(out, "=== RAMFlux Memory Report ===\n");
+            fprintf(out, "Total:  %.2f GB\n", ms.ullTotalPhys / 1.0e9);
+            fprintf(out, "Used:   %.2f GB  (%llu%%)\n", (ms.ullTotalPhys - ms.ullAvailPhys) / 1.0e9, static_cast<unsigned long long>(ms.dwMemoryLoad));
+            fprintf(out, "Free:   %.2f GB\n", ms.ullAvailPhys / 1.0e9);
+            fprintf(out, "Standby:   %.2f GB\n", getStandbyMemorySize() / 1.0e9);
+            fprintf(out, "Modified:  %.2f GB\n", getTotalModifiedMemory() / 1.0e9);
+            fprintf(out, "Compressed:%.2f GB\n", getCompressedMemorySize() / 1.0e9);
+            fprintf(out, "--- Physical Pages ---\n");
+            fprintf(out, "Active:  %llu\n", static_cast<unsigned long long>(pm.activePages));
+            fprintf(out, "Standby: %llu\n", static_cast<unsigned long long>(pm.standbyPages));
+            fprintf(out, "Modified:%llu\n", static_cast<unsigned long long>(pm.modifiedPages));
+            fprintf(out, "Free:    %llu\n", static_cast<unsigned long long>(pm.freePages));
+            fprintf(out, "Zero:    %llu\n", static_cast<unsigned long long>(pm.zeroPages));
+            fprintf(out, "Bad:     %llu\n", static_cast<unsigned long long>(pm.badPages));
+        }
+        fflush(out);
+        core.shutdown();
+        return 0;
+    }
+
+    if(opt.headless) {
+        Logger::instance().info("[RAMFlux] Running in headless mode (--headless)");
+        std::signal(SIGINT, signalHandler);
+        std::signal(SIGTERM, signalHandler);
+        QTimer pollTimer;
+        pollTimer.setInterval(500);
+        QObject::connect(&pollTimer, &QTimer::timeout, [&]() {
+            if(!g_running.load()) QApplication::quit();
+        });
+        pollTimer.start();
+        app.exec();
+    } else {
+        markStartup("Creating MainWindow");
+        RAMFlux::UI::MainWindow mainWindow;
+        if(instanceServer) {
+            QObject::connect(instanceServer, &QLocalServer::newConnection, &app, [instanceServer, &mainWindow]() {
+                while(QLocalSocket* sock = instanceServer->nextPendingConnection()) {
+                    sock->readAll();
+                    sock->disconnectFromServer();
+                    sock->deleteLater();
+                }
+                mainWindow.showNormal();
+                mainWindow.raise();
+                mainWindow.activateWindow();
+            });
+        }
+        markStartup("MainWindow created");
+        QSettings s(QSettings::IniFormat, QSettings::UserScope, "RAMFlux", "RAMFlux");
+        bool startMinimized = s.value("startMinimized", false).toBool();
+        if(!startMinimized) {
+            mainWindow.show();
+        }
+        markStartup("app.exec");
+        app.exec();
+    }
+    core.shutdown();
+    Logger::instance().info("[RAMFlux] Exiting");
+    return 0;
+}

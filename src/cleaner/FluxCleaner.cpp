@@ -123,7 +123,7 @@ bool FluxCleaner::intelligentStandbyClean(const Telemetry::MemorySnapshot& snap)
     } else if(snap.pressureScore < Constants::PRESSURE_HIGH_MAX) {
         maxPrio = Constants::SL_STANDBY_PRIORITY_BELOW_NORMAL;
         prioName = "BELOW_NORMAL (2)";
-    } else if(snap.pressureScore < 90) {
+    } else if(snap.pressureScore < static_cast<uint64_t>(Constants::PRESSURE_CRITICAL_MIN)) {
         maxPrio = Constants::SL_STANDBY_PRIORITY_NORMAL;
         prioName = "NORMAL (5)";
     } else {
@@ -191,7 +191,8 @@ if(!success) {
     bool anyTrimmed = false;
     uint32_t selfPid = GetCurrentProcessId();
     for(const auto& e : entries) {
-        if(e.pid == selfPid) continue;
+        if(e.pid == selfPid || e.pid <= 4) continue;
+        if(e.lastWsChangeTime.time_since_epoch().count() <= 0) continue; // unknown age: not safe to treat as idle
         auto elapsed = std::chrono::duration<double>(now - e.lastWsChangeTime).count();
         if(elapsed < Constants::WS_AGE_IDLE_SECONDS) continue;
         if(NtApi::trimProcessWorkingSet(e.pid)) anyTrimmed = true;
@@ -208,7 +209,8 @@ bool FluxCleaner::trimProcessesIdleOnly() {
     bool anyTrimmed = false;
     uint32_t selfPid = GetCurrentProcessId();
     for(const auto& e : entries) {
-        if(e.pid == selfPid) continue;
+        if(e.pid == selfPid || e.pid <= 4) continue;
+        if(e.lastWsChangeTime.time_since_epoch().count() <= 0) continue; // unknown age: not safe to treat as idle
         auto elapsed = std::chrono::duration<double>(now - e.lastWsChangeTime).count();
         if(elapsed < Constants::WS_AGE_IDLE_SECONDS) continue;
         if(NtApi::trimProcessWorkingSet(e.pid)) anyTrimmed = true;
@@ -226,6 +228,7 @@ bool FluxCleaner::trimColdPages() {
         if(e.totalSnapshotPages == 0 || e.coldPageBytes == 0) continue;
         double coldRatio = static_cast<double>(e.coldPageBytes) / e.workingSet;
         if(coldRatio < 0.3) continue;
+        if(e.lastWsChangeTime.time_since_epoch().count() <= 0) continue; // unknown age
         auto now = std::chrono::steady_clock::now();
         auto elapsed = std::chrono::duration<double>(now - e.lastWsChangeTime).count();
         if(elapsed < Constants::WS_AGE_IDLE_SECONDS) continue;
@@ -269,7 +272,7 @@ bool success = false;
 if(Helper::isHelperRunning()) success = Helper::sendCommand(Helper::Command::FileCache);
 if(!success) success = NtApi::clearSystemFileCache();
     if(success) {
-        Logger::instance().warn(std::string("[FluxCleaner] File cache flushed"));
+        Logger::instance().info(std::string("[FluxCleaner] File cache flushed"));
     }    Core::EventBus::instance().post(Constants::EventType::CleaningFinished);
 return success;
 }
@@ -279,9 +282,13 @@ return false;    if(m_batteryAware.load()) {        auto ps = NtApi::getPowerSta
 bool ok = false;
 if(Helper::isHelperRunning()) ok = Helper::sendCommand(Helper::Command::Defrag);
 if(!ok) ok = NtApi::clearCombinedPageList();
-trimProcesses();
-    {        std::lock_guard<std::mutex> lock(m_statsMutex);        m_stats.deepCleanCount++;        m_stats.lastCleanTime = std::chrono::steady_clock::now();    }    m_lastCleanTimeEpoch.store(std::chrono::duration_cast<std::chrono::milliseconds>(        std::chrono::steady_clock::now().time_since_epoch()).count());
-    Logger::instance().info("[FluxCleaner] Memory defragmentation completed");
+    if(ok) {
+        trimProcesses();
+        {        std::lock_guard<std::mutex> lock(m_statsMutex);        m_stats.deepCleanCount++;        m_stats.lastCleanTime = std::chrono::steady_clock::now();    }    m_lastCleanTimeEpoch.store(std::chrono::duration_cast<std::chrono::milliseconds>(        std::chrono::steady_clock::now().time_since_epoch()).count());
+        Logger::instance().info("[FluxCleaner] Memory defragmentation completed");
+    } else {
+        Logger::instance().warn("[FluxCleaner] Memory defragmentation failed");
+    }
     return ok;
 }
 bool FluxCleaner::cleanCombinedList(bool force) {
@@ -301,22 +308,26 @@ return false;
     if(dq > Constants::IO_DISK_QUEUE_SKIP_THRESHOLD) {
         Logger::instance().info(std::string("[FluxCleaner] deepClean: skip I/O areas (diskQ=")
             + std::to_string(dq) + "), cold trim only");
-        trimColdPages();
-        return true;
+        bool ok = trimColdPages();
+        if(ok) {
+            m_lastCleanTimeEpoch.store(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+        }
+        return ok;
     }
     if(m_batteryAware.load()) {        auto ps = NtApi::getPowerStatus();        if(!ps.onAC) {            areas &= ~(Area::Defrag | Area::FileCache);            Logger::instance().info("[FluxCleaner] Battery: skipping defrag & file cache in deep clean");        }    }
-    trimColdPages();
+    bool anyOk = trimColdPages();
     uint64_t activeAreas = areas & m_enabledAreas.load();
-    if(activeAreas & Area::Standby) cleanStandbyList(true);
-    if(activeAreas & Area::Modified) cleanModifiedPageList(true);
-    if((activeAreas & Area::WorkingSet) && !(activeAreas & Area::Defrag)) trimProcesses(true);
-    if(activeAreas & Area::FileCache) cleanFileCache(true);
-    if(activeAreas & Area::Combined) cleanCombinedList(true);
-    if(activeAreas & Area::Defrag) defragment(true);
+    if(activeAreas & Area::Standby) anyOk = cleanStandbyList(true) || anyOk;
+    if(activeAreas & Area::Modified) anyOk = cleanModifiedPageList(true) || anyOk;
+    if((activeAreas & Area::WorkingSet) && !(activeAreas & Area::Defrag)) anyOk = trimProcesses(true) || anyOk;
+    if(activeAreas & Area::FileCache) anyOk = cleanFileCache(true) || anyOk;
+    if(activeAreas & Area::Combined) anyOk = cleanCombinedList(true) || anyOk;
+    if(activeAreas & Area::Defrag) anyOk = defragment(true) || anyOk;
     m_lastCleanTimeEpoch.store(std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
-    {        std::lock_guard<std::mutex> lock(m_statsMutex);        m_stats.deepCleanCount++;    }
-    return true;
+    if(anyOk) {        std::lock_guard<std::mutex> lock(m_statsMutex);        m_stats.deepCleanCount++;    }
+    return anyOk;
 }
 bool FluxCleaner::prepareForGame() {
     if(!canClean()) return false;
@@ -333,12 +344,14 @@ bool FluxCleaner::prepareForGame() {
     for(const auto& e : entries) {
         if(e.pid == selfPid || e.pid <= 4) continue;
         if(e.workingSet < Constants::GM_PREGAME_PROCESS_TRIM_THRESHOLD) continue;
+        if(e.lastWsChangeTime.time_since_epoch().count() <= 0) continue; // unknown age
         auto age = std::chrono::duration<double>(now - e.lastWsChangeTime).count();
         if(age < Constants::GM_PREGAME_IDLE_SECONDS) continue;
         uint64_t wsBefore = e.workingSet;
         if(NtApi::trimProcessWorkingSet(e.pid)) {
             trimmed++;
-            recovered += wsBefore;
+            uint64_t wsAfter = NtApi::getWorkingSetSize(e.pid);
+            if(wsAfter > 0 && wsAfter < wsBefore) recovered += (wsBefore - wsAfter);
         }
     }
     {
@@ -358,11 +371,11 @@ return false;
     trimColdPages();
     if(snap.pressureScore >= static_cast<uint64_t>(Constants::PRESSURE_CRITICAL_MIN)) {        Logger::instance().info("[FluxCleaner] Pressure CRITICAL, performing deep clean");
     return deepClean();    }
-    if(snap.pressureScore >= Constants::PRESSURE_HIGH_MAX) {        Logger::instance().info("[FluxCleaner] Pressure >= High, quick cleaning");
+    if(snap.pressureScore > static_cast<uint64_t>(Constants::PRESSURE_NORMAL_MAX)) {        Logger::instance().info("[FluxCleaner] Pressure High, quick cleaning");
     return quickClean();    }
     uint64_t freeMB = snap.freeRam / (1024 * 1024);
 uint64_t freeThresholdMB = m_freeMemThresholdMB.load();
-    if(freeMB < freeThresholdMB) {        Logger::instance().info(std::string("[FluxCleaner] Free memory low: ")            + std::to_string(freeMB) + "MB < " + std::to_string(freeThresholdMB) + "MB, quick cleaning");        {            std::lock_guard<std::mutex> lock(m_statsMutex);            m_stats.thresholdCleanCount++;        }        Core::EventBus::instance().post(Constants::EventType::ThresholdCleanTriggered);
+    if(freeMB < freeThresholdMB) {        Logger::instance().info(std::string("[FluxCleaner] Free memory low: ")            + std::to_string(freeMB) + "MB < " + std::to_string(freeThresholdMB) + "MB, quick cleaning");        Core::EventBus::instance().post(Constants::EventType::ThresholdCleanTriggered);
     return quickClean();    }
     if (snap.hardFaultsPerSec > static_cast<uint64_t>(Constants::DEFAULT_HARD_FAULT_THRESHOLD)        && snap.standbyMemory > 256ULL * 1024 * 1024) {        Logger::instance().info("[FluxCleaner] High page faults with large standby, intelligent cleaning");
     return intelligentStandbyClean(snap);    }

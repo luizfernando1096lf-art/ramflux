@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <chrono>
+#include <QMetaType>
 namespace RAMFlux::Benchmark {
 struct BenchmarkConfig {
     int baselineDurationSec{60};
@@ -89,3 +90,4 @@ struct BenchmarkReport {
     std::vector<BenchmarkSample> rawSamples;
 };
 } // namespace RAMFlux::Benchmark
+Q_DECLARE_METATYPE(RAMFlux::Benchmark::BenchmarkReport)

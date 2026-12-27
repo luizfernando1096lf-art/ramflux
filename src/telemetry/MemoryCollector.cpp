@@ -15,13 +15,32 @@ MemorySnapshot MemoryCollector::collect() {    MemorySnapshot snap{};    snap.ti
     perfInfo.cb = sizeof(perfInfo);
     if(GetPerformanceInfo(&perfInfo, sizeof(perfInfo))) {        snap.commitLimit = static_cast<uint64_t>(perfInfo.CommitLimit) * perfInfo.PageSize;        snap.committedMemory = static_cast<uint64_t>(perfInfo.CommitTotal) * perfInfo.PageSize;        snap.cachedMemory = static_cast<uint64_t>(perfInfo.SystemCache) * perfInfo.PageSize;        snap.kernelMemory = static_cast<uint64_t>(perfInfo.KernelTotal) * perfInfo.PageSize;        snap.kernelPaged = static_cast<uint64_t>(perfInfo.KernelPaged) * perfInfo.PageSize;        snap.kernelNonpaged = static_cast<uint64_t>(perfInfo.KernelNonpaged) * perfInfo.PageSize;        snap.processCount = perfInfo.ProcessCount;    }    snap.standbyMemory = NtApi::getStandbyMemorySize();    snap.modifiedMemory = NtApi::getTotalModifiedMemory();    snap.compressedMemory = NtApi::getCompressedMemorySize();    snap.compressionTotalData = NtApi::getCompressionTotalData();
     if(snap.compressionTotalData > snap.compressedMemory && snap.compressedMemory > 0) {        snap.compressionRatio = static_cast<double>(snap.compressionTotalData) / snap.compressedMemory;    }    snap.pressureScore = snap.memoryLoad;    FILETIME idleTime, kernelTime, userTime;
-    if(GetSystemTimes(&idleTime, &kernelTime, &userTime)) {        auto now = std::chrono::steady_clock::now();
-    auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(            now - m_lastCpuTime).count();
-    uint64_t idle = (static_cast<uint64_t>(idleTime.dwHighDateTime) << 32) | idleTime.dwLowDateTime;
-    uint64_t kernel = (static_cast<uint64_t>(kernelTime.dwHighDateTime) << 32) | kernelTime.dwLowDateTime;
-    uint64_t user = (static_cast<uint64_t>(userTime.dwHighDateTime) << 32) | userTime.dwLowDateTime;
-    if(elapsed > 0 && m_prevKernelTime > 0) {            uint64_t totalDiff = (kernel + user) - (m_prevKernelTime + m_prevUserTime);
-    uint64_t idleDiff = idle - m_prevIdleTime;            snap.cpuUsage = (totalDiff > 0)                ? (1.0 - static_cast<double>(idleDiff) / totalDiff) * 100.0                : 0.0;        }        m_prevIdleTime = idle;        m_prevKernelTime = kernel;        m_prevUserTime = user;        m_lastCpuTime = now;    }    uint64_t currentPageFileUsage = snap.usedPageFile;
+    if(GetSystemTimes(&idleTime, &kernelTime, &userTime)) {
+        auto now = std::chrono::steady_clock::now();
+        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastCpuTime).count();
+        uint64_t idle = (static_cast<uint64_t>(idleTime.dwHighDateTime) << 32) | idleTime.dwLowDateTime;
+        uint64_t kernel = (static_cast<uint64_t>(kernelTime.dwHighDateTime) << 32) | kernelTime.dwLowDateTime;
+        uint64_t user = (static_cast<uint64_t>(userTime.dwHighDateTime) << 32) | userTime.dwLowDateTime;
+        if(elapsed > 0 && (m_prevKernelTime > 0 || m_prevUserTime > 0 || m_prevIdleTime > 0)) {
+            uint64_t curTotal = kernel + user;
+            uint64_t prevTotal = m_prevKernelTime + m_prevUserTime;
+            // Guard against counter wrap/reset so unsigned subtraction never underflows.
+            if(curTotal >= prevTotal && idle >= m_prevIdleTime) {
+                uint64_t totalDiff = curTotal - prevTotal;
+                uint64_t idleDiff = idle - m_prevIdleTime;
+                if(totalDiff > 0) {
+                    double busy = 0.0;
+                    if(totalDiff > idleDiff)
+                        busy = static_cast<double>(totalDiff - idleDiff) * 100.0 / static_cast<double>(totalDiff);
+                    snap.cpuUsage = std::clamp(busy, 0.0, 100.0);
+                }
+            }
+        }
+        m_prevIdleTime = idle;
+        m_prevKernelTime = kernel;
+        m_prevUserTime = user;
+        m_lastCpuTime = now;
+    }    uint64_t currentPageFileUsage = snap.usedPageFile;
     auto pfNow = std::chrono::steady_clock::now();
     auto pfElapsed = std::chrono::duration_cast<std::chrono::milliseconds>(pfNow - m_lastPFTime).count();
     if(pfElapsed > 0 && m_lastPageFileSample > 0) {        int64_t delta = static_cast<int64_t>(currentPageFileUsage) - static_cast<int64_t>(m_lastPageFileSample);
@@ -54,9 +73,14 @@ double MemoryCollector::computeProcessCpuPercent(uint32_t pid) {
     if(it != m_processCpuHistory.end()) {
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - it->second.sampleTime).count();
         if(elapsed > 0) {
-            uint64_t totalDelta = (kt + ut) - (it->second.kernelTime + it->second.userTime);
-            cpuPct = (static_cast<double>(totalDelta) / 10000.0) / static_cast<double>(elapsed) * 100.0;
-            if(cpuPct > 10000.0) cpuPct = 0.0;
+            uint64_t curTotal = kt + ut;
+            uint64_t prevTotal = it->second.kernelTime + it->second.userTime;
+            if(curTotal >= prevTotal) {
+                uint64_t totalDelta = curTotal - prevTotal;
+                cpuPct = (static_cast<double>(totalDelta) / 10000.0) / static_cast<double>(elapsed) * 100.0;
+                if(cpuPct < 0.0) cpuPct = 0.0;
+                if(cpuPct > 100.0) cpuPct = 100.0;
+            }
         }
     }
     m_processCpuHistory[pid] = {kt, ut, now};

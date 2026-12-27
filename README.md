@@ -2,11 +2,11 @@
 
 **Intelligent Memory Orchestrator for Windows**
 
-[![Version](https://img.shields.io/badge/version-2.53.1-blue.svg)](https://github.com/luizfernando1096lf-art/ramflux/releases)
+[![Version](https://img.shields.io/badge/version-2.54.0-blue.svg)](https://github.com/luizfernando1096lf-art/ramflux/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4.svg)](https://github.com/luizfernando1096lf-art/ramflux)
 [![C++](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)](https://en.cppreference.com/w/cpp/20)
 [![Qt](https://img.shields.io/badge/Qt-6.11-41CD52.svg)](https://www.qt.io)
-[![License](https://img.shields.io/badge/license-Proprietary-red.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 RAMFlux is a modern, low-overhead memory optimization platform for Windows 10 and 11. It combines real-time telemetry, adaptive AI/ML heuristics, safe NTAPI-level memory operations, and a scientific benchmarking system to quantify real-world memory efficiency improvements.
 
@@ -99,6 +99,26 @@ Every benchmark generates three complementary reports:
 | **JSON** | Structured statistical summary per phase — for CI/automation |
 | **Markdown** | Full scientific report with tables, methodology, and impact analysis |
 
+### CLI & Automation
+
+```text
+RAMFlux.exe --report [--json]
+RAMFlux.exe --status [--json]
+RAMFlux.exe --optimize [--json] [--once]
+RAMFlux.exe --clean [--json]
+RAMFlux.exe --profile <0-5|economy|balanced|performance|gaming|mining|custom> [--json]
+RAMFlux.exe --config show [--json]
+RAMFlux.exe --config set <key> <value> [--json]
+RAMFlux.exe --export <file> [--json]
+RAMFlux.exe --benchmark [baseline_s] [post_opt_s] --json
+RAMFlux.exe --help
+```
+
+- JSON commands print a single JSON document on `stdout`; logs go to `RAMFlux.log`.
+- `--config set` only accepts known keys (bool/int settings, `profile`/`profileIndex`); invalid keys or values exit with code `2`.
+- The GUI is single-instance per Windows user (`QLocalServer`); a second launch brings the running window to the front. CLI one-shot modes are never blocked by the guard.
+- Disabling AI heuristics (`aiHeuristics=false`) pauses workload/ML/predictive actions; QoS rule enforcement remains active independently.
+
 ### Impact Analysis
 
 The benchmark data demonstrates that RAMFlux's adaptive cleaning recovers significant memory without causing system instability. The temporary increase in hard faults and standby cache is a natural consequence of the operating system refilling its cache after pages are freed — a sign that RAMFlux is returning unused memory to the system for reallocation.
@@ -186,13 +206,32 @@ See [ARCHITECTURE.md](Docs/ARCHITECTURE.md) for full documentation.
 
 ## Versioning
 
-This project follows [Semantic Versioning](https://semver.org/). The current version is **2.45.0**.
+This project follows [Semantic Versioning](https://semver.org/). The current version is **2.54.0**.
 
 | Stream | Version |
 |--------|---------|
-| Latest Release | [v2.45.0](https://github.com/luizfernando1096lf-art/ramflux/releases/tag/v2.45.0) |
+| Latest Release | [v2.54.0](https://github.com/luizfernando1096lf-art/ramflux/releases/tag/v2.54.0) |
 
-### v2.45.0 — Quinta Auditoria: 30 Correções de Bugs
+### v2.54.0 - Lote 1 de Evoluções: CLI, QoS Persistente e Single-Instance
+
+**Novidades** (detalhes em [CHANGELOG.md](CHANGELOG.md)):
+- **Single-instance guard (GUI)** - `QLocalServer` por usuário (`RAMFlux-UI-<USERNAME>`); a segunda instância apenas traz a janela existente para frente (modos CLI one-shot não são bloqueados)
+- **QoS persistente + UI** - regras salvas em `QSettings` (`qosRules`/`qosEnabled`), botões Add/Remove/Clear na aba QoS e export/import via `ConfigIO`
+- **`aiHeuristics` aplicado ao engine** - desligar pausa heurísticas/ML/auto-tuning, mas mantém a execução das regras QoS (controle independente na aba QoS)
+- **CLI ampliada** - `--status [--json]`, `--profile <0-5|nome>`, `--config show`/`--config set <k> <v>`, `--export <arquivo>`, `--benchmark --json` (JSON no stdout) e `--help` revisado
+- **Correções adicionais** - NTAPI (file cache, paged pool, NUMA, page file, lista combinada), helper, cleaner/optimizer/telemetry, filtros de import case-insensitive
+- **Documentação e licença** - `LICENSE` MIT explícito, README sincronizado e smoke test de CLI no CI
+
+### v2.53.1 - Auditoria de Memória, Helper e Robustez
+
+**Correções principais** (detalhes em [CHANGELOG.md](CHANGELOG.md)):
+- **Privilégio de limpeza de listas** - `NtSetSystemInformation(0x50)` exige `SeProfileSingleProcessPrivilege` (não `SeLockMemoryPrivilege`), corrigido no client e no helper
+- **Helper zumbi** - falha em `createPipeSecurity()` agora sinaliza shutdown em vez de deixar processo elevado preso no mutex singleton
+- **`isProtectedInstallPath` fail-closed** - fecha escalada de privilégio via diretório gravável
+- **Guardas de processos críticos** - QoS `killOnViolation`, watchdog `Restart` e UI "Terminate" usam a deny-list compartilhada (`ProcessUtils`)
+- **Qualidade** - reversão transacional de QoS, score de pressão único e filtro de import case-insensitive
+
+### v2.45.0 - Quinta Auditoria: 30 Correções de Bugs
 
 **Major fixes**:
 - **Shutdown use-after-free (CRITICAL)** — EventBus now stops before modules (was the reverse)
@@ -389,4 +428,4 @@ See [SECURITY.md](SECURITY.md) for the security policy and vulnerability reporti
 
 ## License
 
-Proprietary. All rights reserved. Source code is not published.
+MIT License. See [LICENSE](LICENSE). Every source file carries an `SPDX-License-Identifier: MIT` header.

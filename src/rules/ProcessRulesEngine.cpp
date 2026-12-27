@@ -68,12 +68,35 @@ static uint64_t getProcessCpuPercent(uint32_t pid) {
         s_prevCpuTimes[pid] = {kt + ut, sk + su};
         return 0;
     }
-    uint64_t procDelta = (kt + ut) - it->second.first;
-    uint64_t sysDelta = (sk + su) - it->second.second;
-    it->second = {kt + ut, sk + su};
+    uint64_t curProc = kt + ut;
+    uint64_t curSys = sk + su;
+    if(curProc < it->second.first || curSys < it->second.second) {
+        // PID reused or counters went backwards: reset baseline instead of underflowing.
+        it->second = {curProc, curSys};
+        return 0;
+    }
+    uint64_t procDelta = curProc - it->second.first;
+    uint64_t sysDelta = curSys - it->second.second;
+    it->second = {curProc, curSys};
     if(s_prevSysKernel == 0) { s_prevSysKernel = sk; s_prevSysUser = su; return 0; }
     if(sysDelta == 0) return 0;
-    return (procDelta * 100) / sysDelta;
+    double pct = (static_cast<double>(procDelta) * 100.0) / static_cast<double>(sysDelta);
+    if(pct < 0.0) pct = 0.0;
+    if(pct > 100.0) pct = 100.0;
+    return static_cast<uint64_t>(pct);
+}
+static bool setMemoryPriorityHandle(HANDLE hProcess, uint32_t priority) {
+    if(!hProcess) return false;
+    MEMORY_PRIORITY_INFORMATION mpi{};
+    mpi.MemoryPriority = std::clamp<ULONG>(priority, 1u, 5u);
+    return SetProcessInformation(hProcess, ProcessMemoryPriority, &mpi, sizeof(mpi)) != FALSE;
+}
+static bool setMemoryPriorityPid(uint32_t pid, uint32_t priority) {
+    HANDLE h = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
+    if(!h) return false;
+    bool ok = setMemoryPriorityHandle(h, priority);
+    CloseHandle(h);
+    return ok;
 }
 std::string ws2s(const std::wstring& ws) {
     if(ws.empty()) return {};
@@ -128,9 +151,24 @@ bool ProcessRulesEngine::initialize() {
 void ProcessRulesEngine::shutdown() {
     m_running = false;
     if(m_watchdogThread.joinable()) m_watchdogThread.join();
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_rules.clear();
-    m_appliedRules.clear();
+    std::vector<AppliedRule> toRevert;
+    std::vector<uint32_t> toResume;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        toRevert = m_appliedRules;
+        for(const auto& k : m_watchdogSuspended) toResume.push_back(k.first);
+        m_watchdogSuspended.clear();
+        m_watchdogTriggerTimes.clear();
+        m_rules.clear();
+        m_appliedRules.clear();
+    }
+    // Revert applied rules (priorities/affinity) and resume watchdog-suspended processes
+    // before exiting so nothing is left altered/suspended.
+    for(auto& ar : toRevert) revertAppliedRule(ar, ar.pid);
+    uint32_t selfPid = GetCurrentProcessId();
+    for(uint32_t pid : toResume) {
+        if(pid > 4 && pid != selfPid) NtApi::resumeProcessById(pid);
+    }
 }
 std::string ProcessRulesEngine::name() const { return "ProcessRulesEngine"; }
 uint64_t ProcessRulesEngine::nextRuleId() { return m_nextRuleId++; }
@@ -149,6 +187,7 @@ bool ProcessRulesEngine::addRule(const ProcessRule& rule) {
 }
 bool ProcessRulesEngine::removeRule(uint64_t ruleId) {
     std::vector<std::pair<uint32_t, AppliedRule>> toRevert;
+    std::vector<uint32_t> toResume;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         auto it = std::find_if(m_rules.begin(), m_rules.end(),
@@ -161,22 +200,56 @@ bool ProcessRulesEngine::removeRule(uint64_t ruleId) {
         }
         m_appliedRules.erase(std::remove_if(m_appliedRules.begin(), m_appliedRules.end(),
             [ruleId](const AppliedRule& ar) { return ar.ruleId == ruleId; }), m_appliedRules.end());
+        for(auto sit = m_watchdogSuspended.begin(); sit != m_watchdogSuspended.end(); ) {
+            if(sit->second == ruleId) { toResume.push_back(sit->first); sit = m_watchdogSuspended.erase(sit); }
+            else ++sit;
+        }
+        for(auto tit = m_watchdogTriggerTimes.begin(); tit != m_watchdogTriggerTimes.end(); ) {
+            if(tit->first.second == ruleId) tit = m_watchdogTriggerTimes.erase(tit);
+            else ++tit;
+        }
         m_rules.erase(it);
     }
     persistRules();
     for(auto& [pid, ar] : toRevert) {
         revertAppliedRule(ar, pid);
     }
+    uint32_t selfPid = GetCurrentProcessId();
+    for(uint32_t pid : toResume) {
+        if(pid > 4 && pid != selfPid) NtApi::resumeProcessById(pid);
+    }
     Logger::instance().info("[ProcessRulesEngine] Removed rule #" + std::to_string(ruleId));
     return true;
 }
 bool ProcessRulesEngine::setRuleEnabled(uint64_t ruleId, bool enabled) {
+    std::vector<std::pair<uint32_t, AppliedRule>> toRevert;
+    std::vector<uint32_t> toResume;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         auto it = std::find_if(m_rules.begin(), m_rules.end(),
             [ruleId](const ProcessRule& r) { return r.id == ruleId; });
         if(it == m_rules.end()) return false;
         it->enabled = enabled;
+        if(!enabled) {
+            for(const auto& ar : m_appliedRules) {
+                if(ar.ruleId == ruleId) toRevert.push_back({ar.pid, ar});
+            }
+            m_appliedRules.erase(std::remove_if(m_appliedRules.begin(), m_appliedRules.end(),
+                [ruleId](const AppliedRule& ar) { return ar.ruleId == ruleId; }), m_appliedRules.end());
+            for(auto sit = m_watchdogSuspended.begin(); sit != m_watchdogSuspended.end(); ) {
+                if(sit->second == ruleId) { toResume.push_back(sit->first); sit = m_watchdogSuspended.erase(sit); }
+                else ++sit;
+            }
+            for(auto tit = m_watchdogTriggerTimes.begin(); tit != m_watchdogTriggerTimes.end(); ) {
+                if(tit->first.second == ruleId) tit = m_watchdogTriggerTimes.erase(tit);
+                else ++tit;
+            }
+        }
+    }
+    for(auto& [pid, ar] : toRevert) revertAppliedRule(ar, pid);
+    uint32_t selfPid = GetCurrentProcessId();
+    for(uint32_t pid : toResume) {
+        if(pid > 4 && pid != selfPid) NtApi::resumeProcessById(pid);
     }
     persistRules();
     return true;
@@ -241,11 +314,9 @@ bool ProcessRulesEngine::matchPattern(const std::string& processName, const std:
 void ProcessRulesEngine::applyRulesToProcess(uint32_t pid, const std::string& processName) {
     if(!m_enabled.load()) return;
     std::vector<ProcessRule> toApply;
-    std::vector<AppliedRule> toRecord;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         toApply.reserve(m_rules.size());
-        toRecord.reserve(m_rules.size());
         for(const auto& rule : m_rules) {
             if(!rule.enabled || rule.isWatchdog()) continue;
             if(!rule.matchesWorkload(static_cast<Constants::WorkloadType>(m_currentWorkload.load()))) continue;
@@ -255,21 +326,28 @@ void ProcessRulesEngine::applyRulesToProcess(uint32_t pid, const std::string& pr
                 if(ar.ruleId == rule.id && ar.pid == pid) { alreadyApplied = true; break; }
             }
             if(alreadyApplied) continue;
-            AppliedRule ar;
-            ar.pid = pid;
-            ar.type = rule.type;
-            ar.originalValue = getOriginalPriority(pid, rule.type);
-            ar.appliedAt = std::chrono::steady_clock::now();
-            ar.ruleId = rule.id;
-            ar.processName = processName;
             toApply.push_back(rule);
-            toRecord.push_back(ar);
         }
-        for(auto& ar : toRecord) m_appliedRules.push_back(ar);
     } // lock released before NTAPI calls
-    for(size_t i = 0; i < toApply.size(); ++i) {
-        applySingleRule(pid, toApply[i]);
-        Logger::instance().info("[ProcessRulesEngine] Applied rule #" + std::to_string(toApply[i].id) + " to PID " + std::to_string(pid) + " (" + processName + ")");
+    for(const auto& rule : toApply) {
+        uint64_t originalValue = getOriginalPriority(pid, rule.type);
+        if(!applySingleRule(pid, rule)) continue;
+        AppliedRule ar;
+        ar.pid = pid;
+        ar.type = rule.type;
+        ar.originalValue = originalValue;
+        ar.appliedAt = std::chrono::steady_clock::now();
+        ar.ruleId = rule.id;
+        ar.processName = processName;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            bool duplicate = false;
+            for(const auto& existing : m_appliedRules) {
+                if(existing.ruleId == rule.id && existing.pid == pid) { duplicate = true; break; }
+            }
+            if(!duplicate) m_appliedRules.push_back(ar);
+        }
+        Logger::instance().info("[ProcessRulesEngine] Applied rule #" + std::to_string(rule.id) + " to PID " + std::to_string(pid) + " (" + processName + ")");
     }
 }
 void ProcessRulesEngine::removeProcess(uint32_t pid) {
@@ -282,31 +360,19 @@ void ProcessRulesEngine::removeProcess(uint32_t pid) {
     }
     for(auto& ar : toRevert) revertAppliedRule(ar, pid);
 }
-void ProcessRulesEngine::applySingleRule(uint32_t pid, const ProcessRule& rule) {
+bool ProcessRulesEngine::applySingleRule(uint32_t pid, const ProcessRule& rule) {
     switch(rule.type) {
         case RuleType::CpuPriority:
-            NtApi::setProcessPriority(pid, static_cast<uint32_t>(rule.value));
-            break;
+            return NtApi::setProcessPriority(pid, static_cast<uint32_t>(rule.value));
         case RuleType::IoPriority:
-            NtApi::setProcessIoPriority(pid, static_cast<uint32_t>(rule.value));
-            break;
+            return NtApi::setProcessIoPriority(pid, static_cast<uint32_t>(rule.value));
         case RuleType::PagePriority:
-            NtApi::setProcessPagePriority(pid, static_cast<int>(rule.value));
-            break;
+            return NtApi::setProcessPagePriority(pid, static_cast<int>(rule.value));
         case RuleType::CpuAffinity:
-            NtApi::setProcessAffinity(pid, rule.value);
-            break;
+            return NtApi::setProcessAffinity(pid, rule.value);
         case RuleType::MemoryPriority:
-            {
-                HANDLE hProcess = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
-                if(hProcess) {
-                    USHORT memPrio = static_cast<USHORT>(rule.value);
-                    SetProcessInformation(hProcess, static_cast<PROCESS_INFORMATION_CLASS>(0x1D), &memPrio, sizeof(memPrio));
-                    CloseHandle(hProcess);
-                }
-            }
-            break;
-        default: break;
+            return setMemoryPriorityPid(pid, static_cast<uint32_t>(rule.value));
+        default: return false;
     }
 }
 void ProcessRulesEngine::revertAppliedRule(const AppliedRule& ar, uint32_t pid) {
@@ -322,26 +388,16 @@ void ProcessRulesEngine::revertAppliedRule(const AppliedRule& ar, uint32_t pid) 
             SetPriorityClass(hProcess, static_cast<DWORD>(ar.originalValue));
             break;
         case RuleType::IoPriority:
-            { uint32_t val = static_cast<uint32_t>(ar.originalValue); SetProcessInformation(hProcess, static_cast<PROCESS_INFORMATION_CLASS>(0x11), &val, sizeof(val)); }
+            NtApi::setProcessIoPriority(hProcess, static_cast<uint32_t>(ar.originalValue));
             break;
         case RuleType::PagePriority:
-            {
-                using NtSetInfoProcessFn = LONG(NTAPI*)(HANDLE, DWORD, PVOID, ULONG);
-                auto fn = (NtSetInfoProcessFn)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetInformationProcess");
-                if(fn) {
-                    uint32_t val = static_cast<uint32_t>(ar.originalValue);
-                    fn(hProcess, 0x27, &val, sizeof(val));
-                }
-            }
+            NtApi::setProcessPagePriority(hProcess, static_cast<int>(ar.originalValue));
             break;
         case RuleType::CpuAffinity:
             SetProcessAffinityMask(hProcess, static_cast<DWORD_PTR>(ar.originalValue));
             break;
         case RuleType::MemoryPriority:
-            {
-                USHORT memPrio = static_cast<USHORT>(ar.originalValue);
-                SetProcessInformation(hProcess, static_cast<PROCESS_INFORMATION_CLASS>(0x1D), &memPrio, sizeof(memPrio));
-            }
+            setMemoryPriorityHandle(hProcess, static_cast<uint32_t>(ar.originalValue));
             break;
         default: break;
     }
@@ -352,7 +408,24 @@ uint64_t ProcessRulesEngine::getOriginalPriority(uint32_t pid, RuleType type) {
         case RuleType::CpuPriority:
             return NtApi::getProcessPriority(pid);
         case RuleType::IoPriority:
-            return static_cast<uint64_t>(NtApi::getProcessIoPriority(pid));
+            {
+                int v = NtApi::getProcessIoPriority(pid);
+                return v >= 0 ? static_cast<uint64_t>(v) : 2ULL; // default Normal if unqueryable
+            }
+        case RuleType::PagePriority:
+            {
+                int v = NtApi::getProcessPagePriority(pid);
+                return v >= 0 ? static_cast<uint64_t>(v) : 5ULL; // default Normal if unqueryable
+            }
+        case RuleType::MemoryPriority:
+            {
+                HANDLE hProcess = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid);
+                if(!hProcess) return 5ULL;
+                MEMORY_PRIORITY_INFORMATION mpi{};
+                BOOL ok = GetProcessInformation(hProcess, ProcessMemoryPriority, &mpi, sizeof(mpi));
+                CloseHandle(hProcess);
+                return ok ? static_cast<uint64_t>(mpi.MemoryPriority) : 5ULL;
+            }
         case RuleType::CpuAffinity:
             {
                 HANDLE hProcess = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid);
@@ -388,9 +461,14 @@ void ProcessRulesEngine::watchdogLoop() {
         }
         if(watchRules.empty()) continue;
         // Prune stale trigger entries periodically
-        if(m_watchdogTriggerTimes.size() > 1000) {
+        if(m_watchdogTriggerTimes.size() > 1000 || m_watchdogSuspended.size() > 1000) {
             std::unordered_set<uint32_t> livePids;
-            for(const auto& e : Process::ProcessCache::instance().processes()) livePids.insert(e.pid);
+            auto liveEntries = Process::ProcessCache::instance().processes();
+            for(const auto& e : liveEntries) livePids.insert(e.pid);
+            for(auto it = m_watchdogSuspended.begin(); it != m_watchdogSuspended.end(); ) {
+                if(livePids.find(it->first) == livePids.end()) it = m_watchdogSuspended.erase(it);
+                else ++it;
+            }
             for(auto it = m_watchdogTriggerTimes.begin(); it != m_watchdogTriggerTimes.end(); ) {
                 if(livePids.find(it->first.first) == livePids.end()) it = m_watchdogTriggerTimes.erase(it);
                 else ++it;
@@ -434,7 +512,7 @@ void ProcessRulesEngine::watchdogLoop() {
                                 Logger::instance().warn("[Watchdog] Blocked termination of critical process " + ws2s(entry.name) + " (PID " + std::to_string(entry.pid) + ") via rule #" + std::to_string(rule.id));
                                 break;
                             }
-                            HANDLE hProcess = OpenProcess(PROCESS_TERMINATE, FALSE, entry.pid);
+                            HANDLE hProcess = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.pid);
                             if(hProcess) {
                                 if(ProcessUtils::verifyProcessName(hProcess, entry.name)) {
                                     TerminateProcess(hProcess, 1);
@@ -454,6 +532,16 @@ void ProcessRulesEngine::watchdogLoop() {
                     case RuleAction::SetCpuAffinity:
                         NtApi::setProcessAffinity(entry.pid, rule.value);
                         break;
+                    case RuleAction::SetPagePriority:
+                        if(NtApi::setProcessPagePriority(entry.pid, static_cast<int>(rule.value))) {
+                            Logger::instance().info("[Watchdog] Set page priority of " + ws2s(entry.name) + " (PID " + std::to_string(entry.pid) + ") via rule #" + std::to_string(rule.id));
+                        }
+                        break;
+                    case RuleAction::SetMemoryPriority:
+                        if(setMemoryPriorityPid(entry.pid, static_cast<uint32_t>(rule.value))) {
+                            Logger::instance().info("[Watchdog] Set memory priority of " + ws2s(entry.name) + " (PID " + std::to_string(entry.pid) + ") via rule #" + std::to_string(rule.id));
+                        }
+                        break;
                     case RuleAction::Suspend:
                         {
                             if(isCriticalProcess(entry.name) || entry.pid <= 4
@@ -463,7 +551,13 @@ void ProcessRulesEngine::watchdogLoop() {
                                     + std::to_string(rule.id));
                                 break;
                             }
+                            auto suspendKey = std::make_pair(entry.pid, rule.id);
+                            if(m_watchdogSuspended.find(suspendKey) != m_watchdogSuspended.end()) {
+                                // Already suspended by this rule: never nest NtSuspendProcess calls.
+                                break;
+                            }
                             if(NtApi::suspendProcessById(entry.pid)) {
+                                m_watchdogSuspended.insert(suspendKey);
                                 Logger::instance().warn("[Watchdog] Suspended PID "
                                     + std::to_string(entry.pid) + " (" + ws2s(entry.name)
                                     + ") via rule #" + std::to_string(rule.id));
@@ -472,6 +566,7 @@ void ProcessRulesEngine::watchdogLoop() {
                         break;
                     case RuleAction::Resume:
                         if(NtApi::resumeProcessById(entry.pid)) {
+                            m_watchdogSuspended.erase(std::make_pair(entry.pid, rule.id));
                             Logger::instance().info("[Watchdog] Resumed PID "
                                 + std::to_string(entry.pid) + " (" + ws2s(entry.name)
                                 + ") via rule #" + std::to_string(rule.id));
@@ -553,6 +648,8 @@ void ProcessRulesEngine::persistRules() {
 }
 void ProcessRulesEngine::loadRules() {
     QSettings s(QSettings::IniFormat, QSettings::UserScope, "RAMFlux", "RAMFlux");
+    m_enabled = s.value("rulesEnabled", true).toBool();
+    m_watchdogEnabled = s.value("watchdogEnabled", true).toBool();
     int count = s.beginReadArray("processRules");
     for(int i = 0; i < count; ++i) {
         s.setArrayIndex(i);

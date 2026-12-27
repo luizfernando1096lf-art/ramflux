@@ -13,6 +13,8 @@
 #include "profiles/ProfileManager.h"
 #include "leakhunter/LeakHunter.h"
 #include "gamemode/FluxGameMode.h"
+#include "mining/FluxMiningMode.h"
+#include "rules/ProcessRulesEngine.h"
 #include "scheduler/FluxScheduler.h"
 #include "ai/HeuristicEngine.h"
 #include "ui/IoDashboardWidget.h"
@@ -69,6 +71,7 @@
 #include <QCheckBox>
 
 #include <cmath>
+#include <algorithm>
 namespace RAMFlux::UI {
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     resize(1100, 760);
@@ -125,7 +128,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         updateBatteryDisplay(powerMgr->currentState());
         m_powerStateSubId = powerMgr->onPowerStateChanged(
             [wp = QPointer<MainWindow>(this)](const Power::PowerState& state) {
-                QMetaObject::invokeMethod(wp, [wp, state]() {
+                QMetaObject::invokeMethod(qApp, [wp, state]() {
                     if(!wp) return;
                     wp->updateBatteryDisplay(state);
                     bool nowOnBattery = !state.onAC;
@@ -376,37 +379,37 @@ void MainWindow::setupConnections() {
     m_memoryUpdatedSubId = Core::EventBus::instance().subscribe(Constants::EventType::MemoryUpdated,
         [wp = QPointer<MainWindow>(this)]() {
             if(!wp) return;
-            QMetaObject::invokeMethod(wp, [wp]() { if(wp) wp->onMemoryUpdated(); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(qApp, [wp]() { if(wp) wp->onMemoryUpdated(); }, Qt::QueuedConnection);
         });
     m_workloadChangedSubId = Core::EventBus::instance().subscribe(Constants::EventType::WorkloadChanged,
         [wp = QPointer<MainWindow>(this)]() {
             if(!wp) return;
-            QMetaObject::invokeMethod(wp, [wp]() { if(wp) wp->updateAIInfo(); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(qApp, [wp]() { if(wp) wp->updateAIInfo(); }, Qt::QueuedConnection);
         });
     m_anomalyDetectedSubId = Core::EventBus::instance().subscribe(Constants::EventType::AnomalyDetected,
         [wp = QPointer<MainWindow>(this)]() {
             if(!wp) return;
-            QMetaObject::invokeMethod(wp, [wp]() { if(wp) wp->updateAIInfo(); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(qApp, [wp]() { if(wp) wp->updateAIInfo(); }, Qt::QueuedConnection);
         });
     m_pressurePredictedSubId = Core::EventBus::instance().subscribe(Constants::EventType::PressurePredicted,
         [wp = QPointer<MainWindow>(this)]() {
             if(!wp) return;
-            QMetaObject::invokeMethod(wp, [wp]() { if(wp) wp->updateAIInfo(); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(qApp, [wp]() { if(wp) wp->updateAIInfo(); }, Qt::QueuedConnection);
         });
     m_cleaningFinishedSubId = Core::EventBus::instance().subscribe(Constants::EventType::CleaningFinished,
         [wp = QPointer<MainWindow>(this)]() {
             if(!wp) return;
-            QMetaObject::invokeMethod(wp, [wp]() { if(wp) wp->onCleanStatsUpdate(); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(qApp, [wp]() { if(wp) wp->onCleanStatsUpdate(); }, Qt::QueuedConnection);
         });
     m_gameDetectedSubId = Core::EventBus::instance().subscribe(Constants::EventType::GameDetected,
         [wp = QPointer<MainWindow>(this)]() {
             if(!wp) return;
-            QMetaObject::invokeMethod(wp, [wp]() { if(wp && wp->m_historyChart) wp->m_historyChart->addEventMarker("GAME", QDateTime::currentDateTime()); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(qApp, [wp]() { if(wp && wp->m_historyChart) wp->m_historyChart->addEventMarker("GAME", QDateTime::currentDateTime()); }, Qt::QueuedConnection);
         });
     m_miningDetectedSubId = Core::EventBus::instance().subscribe(Constants::EventType::MiningDetected,
         [wp = QPointer<MainWindow>(this)]() {
             if(!wp) return;
-            QMetaObject::invokeMethod(wp, [wp]() { if(wp && wp->m_historyChart) wp->m_historyChart->addEventMarker("MINER", QDateTime::currentDateTime()); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(qApp, [wp]() { if(wp && wp->m_historyChart) wp->m_historyChart->addEventMarker("MINER", QDateTime::currentDateTime()); }, Qt::QueuedConnection);
         });
     connect(m_trayManager, &SystemTrayManager::showDashboardRequested, this, [this]() {
         showNormal(); activateWindow(); raise();
@@ -529,7 +532,10 @@ void MainWindow::setupDashboardTab(QWidget* tab) {
     if(profileMgr) {
         m_profileChangedToken = profileMgr->onProfileChanged(
             [wp = QPointer<MainWindow>(this)](Constants::ProfileType profile) {
-                if(wp) wp->applyProfileConfig(profile);
+                if(!wp) return;
+                QMetaObject::invokeMethod(qApp, [wp, profile]() {
+                    if(wp) wp->applyProfileConfig(profile);
+                }, Qt::QueuedConnection);
             });
     }
     layout->addLayout(actionBar);
@@ -1180,29 +1186,74 @@ void MainWindow::updateAIInfo() {
 void MainWindow::loadSavedSettings() {
     auto& tmgr = ThemeManager::instance();
     QSettings s(QSettings::IniFormat, QSettings::UserScope, "RAMFlux", "RAMFlux");
-    tmgr.setTheme(s.value("themeIndex", 0).toInt());
+    int themeIdx = s.value("themeIndex", 0).toInt();
+    if(themeIdx < 0 || themeIdx >= tmgr.themeCount()) themeIdx = 0;
+    tmgr.setTheme(themeIdx);
     tmgr.applyTo(this);
-    auto* profileMgr = dynamic_cast<Profiles::ProfileManager*>(
-        Core::FluxCore::instance().moduleManager().getModule("ProfileManager"));
+    auto& mm = Core::FluxCore::instance().moduleManager();
+    auto* profileMgr = dynamic_cast<Profiles::ProfileManager*>(mm.getModule("ProfileManager"));
     if(profileMgr) {
-        int saved = s.value("profileIndex", static_cast<int>(profileMgr->activeProfile())).toInt();
+        int saved = s.contains("profileIndex")
+            ? s.value("profileIndex", 1).toInt()
+            : s.value("profile", 1).toInt();
         if(saved < 0 || saved > 5) saved = 1;
         auto profileType = static_cast<Constants::ProfileType>(saved);
         if(profileMgr->activeProfile() != profileType) profileMgr->setProfile(profileType);
         m_profileCombo->setCurrentIndex(saved);
+        applyProfileConfig(profileType);
     }
     bool autoOpt = s.value("autoOptimize", true).toBool();
-    auto* dashboardPage = m_tabWidget->widget(0);
-    auto* layout = dashboardPage ? dashboardPage->layout() : nullptr;
-    auto* item = (layout && layout->count() > 1) ? layout->itemAt(1) : nullptr;
-    auto* actionBar = item ? item->widget() : nullptr;
-    if(actionBar) {
-        auto checks = actionBar->findChildren<QCheckBox*>();
-        for(auto* cb : checks) {
+    if(auto* dashboardPage = m_tabWidget->widget(0)) {
+        for(auto* cb : dashboardPage->findChildren<QCheckBox*>()) {
             if(cb->text() == "Auto-Optimize") {
                 cb->setChecked(autoOpt);
                 break;
             }
+        }
+    }
+    auto* cleaner = dynamic_cast<Cleaner::FluxCleaner*>(mm.getModule("FluxCleaner"));
+    if(cleaner) {
+        int freeGB = std::clamp(s.value("freeMemThresholdGB", 2).toInt(), 1, 16);
+        cleaner->setFreeMemThresholdMB(static_cast<uint64_t>(freeGB) * 1024);
+        uint64_t areas = 0;
+        if(s.value("areaStandby", true).toBool()) areas |= Cleaner::FluxCleaner::Area::Standby;
+        if(s.value("areaModified", true).toBool()) areas |= Cleaner::FluxCleaner::Area::Modified;
+        if(s.value("areaWorkingSet", true).toBool()) areas |= Cleaner::FluxCleaner::Area::WorkingSet;
+        if(s.value("areaFileCache", false).toBool()) areas |= Cleaner::FluxCleaner::Area::FileCache;
+        if(s.value("areaCombined", false).toBool()) areas |= Cleaner::FluxCleaner::Area::Combined;
+        if(s.value("areaDefrag", true).toBool()) areas |= Cleaner::FluxCleaner::Area::Defrag;
+        cleaner->setEnabledAreas(areas);
+    }
+    auto* hunter = dynamic_cast<LeakHunter::LeakHunter*>(mm.getModule("LeakHunter"));
+    if(hunter) {
+        int threshold = std::clamp(s.value("leakThreshold", 100).toInt(), 50, 2000);
+        hunter->setThresholdMB(static_cast<uint64_t>(threshold));
+    }
+    auto* gameMode = dynamic_cast<GameMode::FluxGameMode*>(mm.getModule("FluxGameMode"));
+    if(gameMode) gameMode->setGameModeEnabled(s.value("gameMode", false).toBool());
+    auto* miningMode = dynamic_cast<Mining::FluxMiningMode*>(mm.getModule("FluxMiningMode"));
+    if(miningMode) miningMode->setMiningModeEnabled(s.value("miningMode", true).toBool());
+    auto* rules = dynamic_cast<Rules::ProcessRulesEngine*>(mm.getModule("ProcessRulesEngine"));
+    if(rules) {
+        rules->setEnabled(s.value("rulesEnabled", true).toBool());
+        rules->setWatchdogEnabled(s.value("watchdogEnabled", true).toBool());
+    }
+    auto* heuristic = dynamic_cast<AI::HeuristicEngine*>(mm.getModule("HeuristicEngine"));
+    if(heuristic) {
+        heuristic->setEnabled(s.value("aiHeuristics", true).toBool());
+    }
+    auto* scheduler = dynamic_cast<Scheduler::FluxScheduler*>(mm.getModule("FluxScheduler"));
+    if(scheduler) {
+        scheduler->setProBalanceEnabled(s.value("proBalance", false).toBool());
+        int pbMem = std::clamp(s.value("proBalanceMemMB", 512).toInt(), 128, 4096);
+        scheduler->setProBalanceMemoryMB(static_cast<uint64_t>(pbMem));
+        int schedIdx = std::clamp(s.value("scheduleIndex", 0).toInt(), 0, 7);
+        static const int scheduleMs[] = {0, 1800000, 3600000, 7200000, 14400000, 21600000, 43200000, 86400000};
+        if(schedIdx > 0) {
+            scheduler->setScheduleIntervalMs(scheduleMs[schedIdx]);
+            scheduler->setScheduleEnabled(true);
+        } else {
+            scheduler->setScheduleEnabled(false);
         }
     }
 }

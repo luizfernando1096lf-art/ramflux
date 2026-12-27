@@ -4,8 +4,10 @@
 #include "core/FluxCore.h"
 #include "profiles/ProfileManager.h"
 #include "cleaner/FluxCleaner.h"
+#include "gamemode/FluxGameMode.h"
 #include "leakhunter/LeakHunter.h"
 #include "mining/FluxMiningMode.h"
+#include "ai/HeuristicEngine.h"
 #include "scheduler/FluxScheduler.h"
 #include "shared/Constants.h"
 #include "ui/ThemeManager.h"
@@ -25,16 +27,31 @@
 #include <QInputDialog>
 #include <QHeaderView>
 #include <QDialogButtonBox>
+#include <vector>
 #include <windows.h>
 #include "ntapi/FluxNTAPI.h"
 #include "rules/ProcessRulesEngine.h"
 #include "ui/CpuAffinityDialog.h"
 namespace {
-bool isAutostartEnabled() {    HKEY hKey;
-    if(RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",                      0, KEY_READ, &hKey) != ERROR_SUCCESS)
-return false;    wchar_t value[MAX_PATH];
-DWORD size = sizeof(value);
-LONG ret = RegQueryValueExW(hKey, L"RAMFlux", nullptr, nullptr, (LPBYTE)value, &size);    RegCloseKey(hKey);
+static std::vector<RAMFlux::Rules::ProcessRule> allRulesForDialog(bool watchdog) {
+    auto* engine = dynamic_cast<RAMFlux::Rules::ProcessRulesEngine*>(
+        RAMFlux::Core::FluxCore::instance().moduleManager().getModule("ProcessRulesEngine"));
+    if(!engine) return {};
+    std::vector<RAMFlux::Rules::ProcessRule> result;
+    for(const auto& r : engine->allRules()) {
+        if(r.isWatchdog() == watchdog) result.push_back(r);
+    }
+    return result;
+}
+bool isAutostartEnabled() {
+    HKEY hKey;
+    if(RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                     0, KEY_READ, &hKey) != ERROR_SUCCESS)
+        return false;
+    wchar_t value[MAX_PATH];
+    DWORD size = sizeof(value);
+    LONG ret = RegQueryValueExW(hKey, L"RAMFlux", nullptr, nullptr, (LPBYTE)value, &size);
+    RegCloseKey(hKey);
     return ret == ERROR_SUCCESS;
 }
 void setAutostart(bool enable) {    HKEY hKey;
@@ -170,11 +187,11 @@ void SettingsDialog::setupUI() {    setWindowTitle("RAMFlux Settings");    setMi
     connect(delRuleBtn, &QPushButton::clicked, this, [this]() {
         int row = m_rulesTable->currentRow();
         if(row < 0) return;
-        auto* engine = dynamic_cast<Rules::ProcessRulesEngine*>(
-            Core::FluxCore::instance().moduleManager().getModule("ProcessRulesEngine"));
-        if(!engine) return;
-        auto rules = engine->persistentRules();
+        auto rules = allRulesForDialog(false);
         if(row < static_cast<int>(rules.size())) {
+            auto* engine = dynamic_cast<Rules::ProcessRulesEngine*>(
+                Core::FluxCore::instance().moduleManager().getModule("ProcessRulesEngine"));
+            if(!engine) return;
             engine->removeRule(rules[row].id);
             refreshRulesTable();
         }
@@ -211,11 +228,11 @@ void SettingsDialog::setupUI() {    setWindowTitle("RAMFlux Settings");    setMi
     connect(delWatchBtn, &QPushButton::clicked, this, [this]() {
         int row = m_watchdogTable->currentRow();
         if(row < 0) return;
-        auto* engine = dynamic_cast<Rules::ProcessRulesEngine*>(
-            Core::FluxCore::instance().moduleManager().getModule("ProcessRulesEngine"));
-        if(!engine) return;
-        auto rules = engine->watchdogRules();
+        auto rules = allRulesForDialog(true);
         if(row < static_cast<int>(rules.size())) {
+            auto* engine = dynamic_cast<Rules::ProcessRulesEngine*>(
+                Core::FluxCore::instance().moduleManager().getModule("ProcessRulesEngine"));
+            if(!engine) return;
             engine->removeRule(rules[row].id);
             refreshWatchdogTable();
         }
@@ -245,10 +262,20 @@ void SettingsDialog::setupUI() {    setWindowTitle("RAMFlux Settings");    setMi
 );    btnLayout->addStretch();    btnLayout->addWidget(saveBtn);    mainLayout->addLayout(btnLayout);
     connectUIChangesToCustom();
 }
-void SettingsDialog::loadSettings() {    QSettings s(QSettings::IniFormat, QSettings::UserScope, "RAMFlux", "RAMFlux");
-    auto* pm = dynamic_cast<Profiles::ProfileManager*>(        Core::FluxCore::instance().moduleManager().getModule("ProfileManager"));
-int profileIdx = s.value("profile", 1).toInt();
-    if(pm && profileIdx >= 0 && profileIdx <= 5) {        pm->setProfile(static_cast<Constants::ProfileType>(profileIdx));        m_isApplyingProfile = true;        m_profileCombo->setCurrentIndex(profileIdx);        m_isApplyingProfile = false;    } else if(pm) {        m_isApplyingProfile = true;        m_profileCombo->setCurrentIndex(static_cast<int>(pm->activeProfile()));        m_isApplyingProfile = false;    }
+void SettingsDialog::loadSettings() {
+    QSettings s(QSettings::IniFormat, QSettings::UserScope, "RAMFlux", "RAMFlux");
+    m_isApplyingProfile = true;
+    auto* pm = dynamic_cast<Profiles::ProfileManager*>(
+        Core::FluxCore::instance().moduleManager().getModule("ProfileManager"));
+    int profileIdx = s.contains("profileIndex") ? s.value("profileIndex", 1).toInt()
+                                                : s.value("profile", 1).toInt();
+    if(profileIdx < 0 || profileIdx > 5) profileIdx = 1;
+    if(pm) {
+        pm->setProfile(static_cast<Constants::ProfileType>(profileIdx));
+        m_profileCombo->setCurrentIndex(profileIdx);
+    } else {
+        m_profileCombo->setCurrentIndex(profileIdx);
+    }
     m_autoOptimizeCheck->setChecked(s.value("autoOptimize", true).toBool());
     m_gameModeCheck->setChecked(s.value("gameMode", false).toBool());
     m_autoGameDetectCheck->setChecked(s.value("autoGameDetect", true).toBool());
@@ -259,14 +286,30 @@ int profileIdx = s.value("profile", 1).toInt();
     m_aiHeuristicsCheck->setChecked(s.value("aiHeuristics", true).toBool());
     m_rulesEnabledCheck->setChecked(s.value("rulesEnabled", true).toBool());
     m_watchdogEnabledCheck->setChecked(s.value("watchdogEnabled", true).toBool());
-    m_themeCombo->setCurrentIndex(s.value("themeIndex", 0).toInt());
-    m_scheduleCombo->setCurrentIndex(s.value("scheduleIndex", 0).toInt());        int pollVal = s.value("pollingInterval", 1000).toInt();        m_pollingSlider->setValue(pollVal);        m_pollingLabel->setText(QString("Update Interval: %1 ms").arg(pollVal));        m_thresholdSpin->setValue(s.value("leakThreshold", 100).toInt());
+    int themeIdx = s.value("themeIndex", 0).toInt();
+    if(themeIdx < 0 || themeIdx >= m_themeCombo->count()) themeIdx = 0;
+    m_themeCombo->setCurrentIndex(themeIdx);
+    int schedIdx = s.value("scheduleIndex", 0).toInt();
+    if(schedIdx < 0 || schedIdx >= m_scheduleCombo->count()) schedIdx = 0;
+    m_scheduleCombo->setCurrentIndex(schedIdx);
+    int pollVal = s.value("pollingInterval", 1000).toInt();        m_pollingSlider->setValue(pollVal);        m_pollingLabel->setText(QString("Update Interval: %1 ms").arg(pollVal));        m_thresholdSpin->setValue(s.value("leakThreshold", 100).toInt());
         auto* hunter = dynamic_cast<LeakHunter::LeakHunter*>(
             Core::FluxCore::instance().moduleManager().getModule("LeakHunter"));
         if(hunter) hunter->setThresholdMB(static_cast<uint64_t>(m_thresholdSpin->value()));
-        int freeMemVal = s.value("freeMemThresholdGB", 2).toInt();        m_freeMemSlider->setValue(freeMemVal);        m_freeMemLabel->setText(QString("Auto-clean when free RAM < %1 GB").arg(freeMemVal));        m_cleanStandbyCheck->setChecked(s.value("areaStandby", true).toBool());        m_cleanModifiedCheck->setChecked(s.value("areaModified", true).toBool());        m_cleanWorkingSetCheck->setChecked(s.value("areaWorkingSet", true).toBool());        m_cleanFileCacheCheck->setChecked(s.value("areaFileCache", false).toBool());        m_cleanCombinedCheck->setChecked(s.value("areaCombined", false).toBool());        m_defragCheck->setChecked(s.value("areaDefrag", true).toBool());        bool pbEnabled = s.value("proBalance", false).toBool();        m_proBalanceCheck->setChecked(pbEnabled);        m_proBalanceSlider->setEnabled(pbEnabled);        int pbMem = s.value("proBalanceMemMB", 512).toInt();        m_proBalanceSlider->setValue(pbMem);        m_proBalanceLabel->setText(QString("Process memory threshold: %1 MB").arg(pbMem));        m_startupOptimizeCheck->setChecked(s.value("startupOptimize", true).toBool());        int startupDelay = s.value("startupDelaySec", 30).toInt();        m_startupDelaySpin->setValue(startupDelay);        m_startupDelayLabel->setText(QString("Delay before clean: %1 seconds").arg(startupDelay));
+        int freeMemVal = s.value("freeMemThresholdGB", 2).toInt();        m_freeMemSlider->setValue(freeMemVal);        m_freeMemLabel->setText(QString("Auto-clean when free RAM < %1 GB").arg(freeMemVal));        m_cleanStandbyCheck->setChecked(s.value("areaStandby", true).toBool());        m_cleanModifiedCheck->setChecked(s.value("areaModified", true).toBool());        m_cleanWorkingSetCheck->setChecked(s.value("areaWorkingSet", true).toBool());        m_cleanFileCacheCheck->setChecked(s.value("areaFileCache", false).toBool());        m_cleanCombinedCheck->setChecked(s.value("areaCombined", false).toBool());        m_defragCheck->setChecked(s.value("areaDefrag", true).toBool());        bool pbEnabled = s.value("proBalance", false).toBool();        m_proBalanceCheck->setChecked(pbEnabled);        m_proBalanceSlider->setEnabled(pbEnabled);        int pbMem = s.value("proBalanceMemMB", 512).toInt();        m_proBalanceSlider->setValue(pbMem);        m_proBalanceLabel->setText(QString("Process memory threshold: %1 MB").arg(pbMem));        m_startupOptimizeCheck->setChecked(s.value("startupOptimize", true).toBool());        int startupDelay = s.value("startupDelaySec", 30).toInt();        m_startupDelaySpin->setValue(startupDelay);
+        m_startupDelayLabel->setText(QString("Delay before clean: %1 seconds").arg(startupDelay));
+    m_isApplyingProfile = false;
+    refreshRulesTable();
+    refreshWatchdogTable();
 }
-void SettingsDialog::saveSettings() {    QSettings s(QSettings::IniFormat, QSettings::UserScope, "RAMFlux", "RAMFlux");    s.setValue("profile", m_profileCombo->currentIndex());    s.setValue("autoOptimize", m_autoOptimizeCheck->isChecked());        s.setValue("gameMode", m_gameModeCheck->isChecked());
+void SettingsDialog::saveSettings() {
+    QSettings s(QSettings::IniFormat, QSettings::UserScope, "RAMFlux", "RAMFlux");
+    int profileIdx = m_profileCombo->currentIndex();
+    if(profileIdx < 0 || profileIdx > 5) profileIdx = 1;
+    s.setValue("profileIndex", profileIdx);
+    s.setValue("profile", profileIdx);
+    s.setValue("autoOptimize", m_autoOptimizeCheck->isChecked());
+    s.setValue("gameMode", m_gameModeCheck->isChecked());
     s.setValue("miningMode", m_miningModeCheck->isChecked());
     s.setValue("aiHeuristics", m_aiHeuristicsCheck->isChecked());
     s.setValue("autoGameDetect", m_autoGameDetectCheck->isChecked());    s.setValue("startMinimized", m_startMinimizedCheck->isChecked());    s.setValue("notifyClean", m_notifyCleanCheck->isChecked());    s.setValue("pollingInterval", m_pollingSlider->value());    s.setValue("leakThreshold", m_thresholdSpin->value());    s.setValue("freeMemThresholdGB", m_freeMemSlider->value());    s.setValue("areaStandby", m_cleanStandbyCheck->isChecked());    s.setValue("areaModified", m_cleanModifiedCheck->isChecked());    s.setValue("areaWorkingSet", m_cleanWorkingSetCheck->isChecked());    s.setValue("areaFileCache", m_cleanFileCacheCheck->isChecked());    s.setValue("areaCombined", m_cleanCombinedCheck->isChecked());    s.setValue("areaDefrag", m_defragCheck->isChecked());    s.setValue("proBalance", m_proBalanceCheck->isChecked());    s.setValue("proBalanceMemMB", m_proBalanceSlider->value());    s.setValue("startupOptimize", m_startupOptimizeCheck->isChecked());    s.setValue("startupDelaySec", m_startupDelaySpin->value());    s.setValue("scheduleIndex", m_scheduleCombo->currentIndex());
@@ -286,20 +329,44 @@ void SettingsDialog::saveSettings() {    QSettings s(QSettings::IniFormat, QSett
     if(hunter) hunter->setThresholdMB(static_cast<uint64_t>(m_thresholdSpin->value()));
     auto* cleaner = dynamic_cast<Cleaner::FluxCleaner*>(        Core::FluxCore::instance().moduleManager().getModule("FluxCleaner"));    if(cleaner) {        cleaner->setFreeMemThresholdMB(static_cast<uint64_t>(m_freeMemSlider->value()) * 1024);        uint64_t areas = 0;        if(m_cleanStandbyCheck->isChecked()) areas |= Cleaner::FluxCleaner::Area::Standby;        if(m_cleanModifiedCheck->isChecked()) areas |= Cleaner::FluxCleaner::Area::Modified;        if(m_cleanWorkingSetCheck->isChecked()) areas |= Cleaner::FluxCleaner::Area::WorkingSet;        if(m_cleanFileCacheCheck->isChecked()) areas |= Cleaner::FluxCleaner::Area::FileCache;        if(m_cleanCombinedCheck->isChecked()) areas |= Cleaner::FluxCleaner::Area::Combined;        if(m_defragCheck->isChecked()) areas |= Cleaner::FluxCleaner::Area::Defrag;        cleaner->setEnabledAreas(areas);    }
     auto* pm = dynamic_cast<Profiles::ProfileManager*>(        Core::FluxCore::instance().moduleManager().getModule("ProfileManager"));
-    if(pm) {        int idx = m_profileCombo->currentIndex();        if(idx < 0 || idx > 5) idx = 0;        auto profile = static_cast<Constants::ProfileType>(idx);        pm->setProfile(profile);        if(idx == 5) {            Profiles::ProfileConfig customCfg;            customCfg.autoCleanEnabled = m_autoOptimizeCheck->isChecked();            customCfg.gameMode = m_gameModeCheck->isChecked();            customCfg.pollingIntervalMs = m_pollingSlider->value();            customCfg.freeMemThresholdMB = static_cast<uint64_t>(m_freeMemSlider->value()) * 1024;            customCfg.aggressiveTrim = m_defragCheck->isChecked();            customCfg.cooldownMs = 30000;            customCfg.leakDetection = true;            customCfg.pressureThreshold = 50;            customCfg.standbyThresholdMB = 1024;            pm->setCustomConfig(customCfg);        }        emit profileChanged(idx);    }
+    if(pm) {
+        int idx = m_profileCombo->currentIndex();
+        if(idx < 0 || idx > 5) idx = 1;
+        auto profile = static_cast<Constants::ProfileType>(idx);
+        if(idx == 5) {
+            Profiles::ProfileConfig customCfg = pm->customConfig();
+            customCfg.autoCleanEnabled = m_autoOptimizeCheck->isChecked();
+            customCfg.gameMode = m_gameModeCheck->isChecked();
+            customCfg.pollingIntervalMs = m_pollingSlider->value();
+            customCfg.freeMemThresholdMB = static_cast<uint64_t>(m_freeMemSlider->value()) * 1024;
+            customCfg.aggressiveTrim = m_defragCheck->isChecked();
+            customCfg.name = "Custom";
+            pm->setCustomConfig(customCfg);
+        }
+        pm->setProfile(profile);
+        emit profileChanged(idx);
+    }
+    auto* gameMode = dynamic_cast<GameMode::FluxGameMode*>(
+        Core::FluxCore::instance().moduleManager().getModule("FluxGameMode"));
+    if(gameMode) {
+        gameMode->setGameModeEnabled(m_gameModeCheck->isChecked());
+    }
     auto* miningMode = dynamic_cast<Mining::FluxMiningMode*>(
         Core::FluxCore::instance().moduleManager().getModule("FluxMiningMode"));
     if(miningMode) {
         miningMode->setMiningModeEnabled(m_miningModeCheck->isChecked());
-    }    auto* scheduler = dynamic_cast<Scheduler::FluxScheduler*>(        Core::FluxCore::instance().moduleManager().getModule("FluxScheduler"));    if(scheduler) {        scheduler->setProBalanceEnabled(m_proBalanceCheck->isChecked());        scheduler->setProBalanceMemoryMB(static_cast<uint64_t>(m_proBalanceSlider->value()));        int idx = m_scheduleCombo->currentIndex();        static const int scheduleMs[] = {0, 1800000, 3600000, 7200000, 14400000, 21600000, 43200000, 86400000};        if(idx > 0 && idx < 8) {            scheduler->setScheduleIntervalMs(scheduleMs[idx]);            scheduler->setScheduleEnabled(true);        } else {            scheduler->setScheduleEnabled(false);        }    }    emit automationToggled(m_autoOptimizeCheck->isChecked());    emit gameModeToggled(m_gameModeCheck->isChecked());    emit pollingIntervalChanged(m_pollingSlider->value());    emit startupOptimizationChanged(m_startupOptimizeCheck->isChecked() ? m_startupDelaySpin->value() : 0);    setAutostart(m_autostartCheck->isChecked());
+    }
+    auto* heuristic = dynamic_cast<AI::HeuristicEngine*>(
+        Core::FluxCore::instance().moduleManager().getModule("HeuristicEngine"));
+    if(heuristic) {
+        heuristic->setEnabled(m_aiHeuristicsCheck->isChecked());
+    }
+    auto* scheduler = dynamic_cast<Scheduler::FluxScheduler*>(        Core::FluxCore::instance().moduleManager().getModule("FluxScheduler"));    if(scheduler) {        scheduler->setProBalanceEnabled(m_proBalanceCheck->isChecked());        scheduler->setProBalanceMemoryMB(static_cast<uint64_t>(m_proBalanceSlider->value()));        int idx = m_scheduleCombo->currentIndex();        static const int scheduleMs[] = {0, 1800000, 3600000, 7200000, 14400000, 21600000, 43200000, 86400000};        if(idx > 0 && idx < 8) {            scheduler->setScheduleIntervalMs(scheduleMs[idx]);            scheduler->setScheduleEnabled(true);        } else {            scheduler->setScheduleEnabled(false);        }    }    emit automationToggled(m_autoOptimizeCheck->isChecked());    emit gameModeToggled(m_gameModeCheck->isChecked());    emit pollingIntervalChanged(m_pollingSlider->value());    emit startupOptimizationChanged(m_startupOptimizeCheck->isChecked() ? m_startupDelaySpin->value() : 0);    setAutostart(m_autostartCheck->isChecked());
 }
 void SettingsDialog::applyProfileToUI(Profiles::ProfileConfig cfg, bool isCustom) {    m_isApplyingProfile = true;    m_autoOptimizeCheck->setChecked(cfg.autoCleanEnabled);    m_gameModeCheck->setChecked(cfg.gameMode);    m_pollingSlider->setValue(cfg.pollingIntervalMs);    m_pollingLabel->setText(QString("Update Interval: %1 ms").arg(cfg.pollingIntervalMs));    int freeMemGB = static_cast<int>(cfg.freeMemThresholdMB / 1024);    if(freeMemGB < 1) freeMemGB = 2;    if(freeMemGB > 16) freeMemGB = 16;    m_freeMemSlider->setValue(freeMemGB);    m_freeMemLabel->setText(QString("Auto-clean when free RAM < %1 GB").arg(freeMemGB));    m_defragCheck->setChecked(cfg.aggressiveTrim);    m_isApplyingProfile = false;
 }
 void SettingsDialog::refreshRulesTable() {
-    auto* engine = dynamic_cast<Rules::ProcessRulesEngine*>(
-        Core::FluxCore::instance().moduleManager().getModule("ProcessRulesEngine"));
-    if(!engine) return;
-    auto rules = engine->persistentRules();
+    auto rules = allRulesForDialog(false);
     m_rulesTable->setRowCount(static_cast<int>(rules.size()));
     for(int i = 0; i < static_cast<int>(rules.size()); ++i) {
         const auto& r = rules[i];
@@ -334,10 +401,7 @@ void SettingsDialog::refreshRulesTable() {
     m_rulesTable->resizeColumnsToContents();
 }
 void SettingsDialog::refreshWatchdogTable() {
-    auto* engine = dynamic_cast<Rules::ProcessRulesEngine*>(
-        Core::FluxCore::instance().moduleManager().getModule("ProcessRulesEngine"));
-    if(!engine) return;
-    auto rules = engine->watchdogRules();
+    auto rules = allRulesForDialog(true);
     m_watchdogTable->setRowCount(static_cast<int>(rules.size()));
     for(int i = 0; i < static_cast<int>(rules.size()); ++i) {
         const auto& r = rules[i];
@@ -469,7 +533,7 @@ void SettingsDialog::editRuleDialog(int row, bool isWatchdog) {
     auto* engine = dynamic_cast<Rules::ProcessRulesEngine*>(
         Core::FluxCore::instance().moduleManager().getModule("ProcessRulesEngine"));
     if(!engine) return;
-    auto rules = isWatchdog ? engine->watchdogRules() : engine->persistentRules();
+    auto rules = allRulesForDialog(isWatchdog);
     if(row < 0 || row >= static_cast<int>(rules.size())) return;
     const auto& rule = rules[row];
     QStringList options;
@@ -484,11 +548,20 @@ void SettingsDialog::editRuleDialog(int row, bool isWatchdog) {
     if(isWatchdog) refreshWatchdogTable();
     else refreshRulesTable();
 }
-void SettingsDialog::connectUIChangesToCustom() {    auto switchToCustom = [this]() {        if(m_isApplyingProfile) return;        m_isApplyingProfile = true;        m_profileCombo->setCurrentIndex(5);        m_isApplyingProfile = false;    };    connect(m_autoOptimizeCheck, &QCheckBox::toggled, this, switchToCustom);    connect(m_gameModeCheck, &QCheckBox::toggled, this, switchToCustom);    connect(m_autoGameDetectCheck, &QCheckBox::toggled, this, switchToCustom);    connect(m_startMinimizedCheck, &QCheckBox::toggled, this, switchToCustom);    connect(m_autostartCheck, &QCheckBox::toggled, this, switchToCustom);    connect(m_notifyCleanCheck, &QCheckBox::toggled, this, switchToCustom);
-    connect(m_aiHeuristicsCheck, &QCheckBox::toggled, this, switchToCustom);    connect(m_miningModeCheck, &QCheckBox::toggled, this, switchToCustom);    connect(m_pollingSlider, &QSlider::valueChanged, this, switchToCustom);    connect(m_thresholdSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, switchToCustom);    connect(m_freeMemSlider, &QSlider::valueChanged, this, switchToCustom);    connect(m_cleanStandbyCheck, &QCheckBox::toggled, this, switchToCustom);    connect(m_cleanModifiedCheck, &QCheckBox::toggled, this, switchToCustom);    connect(m_cleanWorkingSetCheck, &QCheckBox::toggled, this, switchToCustom);    connect(m_cleanFileCacheCheck, &QCheckBox::toggled, this, switchToCustom);    connect(m_cleanCombinedCheck, &QCheckBox::toggled, this, switchToCustom);    connect(m_defragCheck, &QCheckBox::toggled, this, switchToCustom);    connect(m_proBalanceCheck, &QCheckBox::toggled, this, switchToCustom);    connect(m_proBalanceSlider, &QSlider::valueChanged, this, switchToCustom);    connect(m_startupOptimizeCheck, &QCheckBox::toggled, this, switchToCustom);    connect(m_startupDelaySpin, QOverload<int>::of(&QSpinBox::valueChanged), this, switchToCustom);    connect(m_scheduleCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, switchToCustom);
-    connect(m_themeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, switchToCustom);
-    connect(m_rulesEnabledCheck, &QCheckBox::toggled, this, switchToCustom);
-    connect(m_watchdogEnabledCheck, &QCheckBox::toggled, this, switchToCustom);
+void SettingsDialog::connectUIChangesToCustom() {
+    auto switchToCustom = [this]() {
+        if(m_isApplyingProfile) return;
+        m_isApplyingProfile = true;
+        m_profileCombo->setCurrentIndex(5);
+        m_isApplyingProfile = false;
+    };
+    // Only settings that belong to ProfileConfig should switch the active profile
+    // to Custom. Global behaviour/appearance/rule options are independent.
+    connect(m_autoOptimizeCheck, &QCheckBox::toggled, this, switchToCustom);
+    connect(m_gameModeCheck, &QCheckBox::toggled, this, switchToCustom);
+    connect(m_pollingSlider, &QSlider::valueChanged, this, switchToCustom);
+    connect(m_freeMemSlider, &QSlider::valueChanged, this, switchToCustom);
+    connect(m_defragCheck, &QCheckBox::toggled, this, switchToCustom);
 }
 } // namespace RAMFlux::UI
 

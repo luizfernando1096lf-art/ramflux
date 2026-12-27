@@ -1,5 +1,25 @@
 # Changelog
 
+## [2.54.0] - 2026-12-27
+
+### Lote 1 — CLI, QoS persistente, single-instance e `aiHeuristics`
+
+- **Single-instance guard (GUI)** — `QLocalServer` por usuário (`RAMFlux-UI-<USERNAME>`); a segunda instância envia `show` e sai com código 0, enquanto a primeira executa `showNormal()`/`raise()`/`activateWindow()`. Modos CLI one-shot não são bloqueados
+- **Persistência de QoS** — `MemoryQoS::loadRules()`/`saveRules()` em `QSettings` (`qosRules` JSON + `qosEnabled`); `addRule`/`removeRule`/`clearRules`/`reset`/`setEnabled` persistem automaticamente; carregamento no `HeuristicEngine::initialize()`
+- **UI da aba QoS** — botões **Add Rule** (diálogo com padrão, min/max working set, max commit, page/IO priority, EcoQoS e kill on violation), **Remove Selected** e **Clear**; `QSignalBlocker` no refresh do checkbox
+- **Export/import de QoS** — `ConfigIO` inclui `qosRules`/`qosEnabled` no JSON (com validação de padrões e limites) e exclui chaves internas `qos*`/`processRules*` do mapa de settings; `exportVersion` usa `Constants::APP_VERSION`
+- **`aiHeuristics` efetivo** — `HeuristicEngine::setEnabled()`/`isEnabled()`; com heurísticas desligadas o loop pula `feedSnapshot`/NUMA/auto-tuning mas mantém `m_qos.enforce(snap)`; aplicado em `MainWindow::loadSavedSettings`, `SettingsDialog::saveSettings` e na inicialização CLI/headless
+- **CLI ampliada** — `--status [--json]`, `--profile <0-5|nome> [--json]`, `--config show` / `--config set <chave> <valor> [--json]` (allowlist de booleans/ints com clamp, `profile`/`profileIndex`, casing canônico), `--export <arquivo> [--json]`, `--benchmark --json` com JSON no stdout e `--help` atualizado
+- **Docs, licença e CI** — `LICENSE` MIT adicionado e liberado no `.gitignore`, README com Versioning 2.54.0 e seção CLI, `ROADMAP`/`ARCHITECTURE`/`PHASES` sincronizados, passo **Smoke test CLI** no workflow
+
+### Correções adicionais
+
+- **NTAPI** — `SYSTEM_FILECACHE_INFORMATION` (0x15) com tamanho correto no x64, pool paginado via performance API (0x42 não é paged pool), NUMA derivado do affinity mask, `SystemPageFileInformation` recebe páginas, lista combinada executa modified (3) antes de standby (4), `selectiveStandbyClean` purga apenas baixa prioridade, queries de compressão/network QoS não inventam classes inexistentes
+- **Cleaner/Optimizer/Telemetry** — correções de retorno e logging (file cache, defrag, prepareForGame, standby inteligente), score de pressão consistente, coleta de memória protegida
+- **Helper** — privilégio `SeProfileSingleProcessPrivilege` no client e no helper, fast-fail quando o helper não está rodando, SD do mutex global com label Medium
+- **Rules/QoS/Plugins/Scheduler** — reversão transacional de QoS, guardas de processos críticos, pinning de publisher, watchdog e scheduler endurecidos
+- **UI** — terminal de processo bloqueado para processos críticos, `aiHeuristics` aplicado no save, `QosWidget` com gestão completa de regras
+
 ## [2.53.1] - 2026-09-09
 
 ### Critical fixes (audit v2.53.0)

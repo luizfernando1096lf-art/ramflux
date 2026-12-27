@@ -56,7 +56,7 @@ jobs:
       - name: Package Portable ZIP
         shell: pwsh
         run: |
-          pwsh -File scripts/package_portable.ps1 -Version "2.53.1" -DeployDir "build2/deploy"
+          pwsh -File scripts/package_portable.ps1 -Version "2.54.0" -DeployDir "build2/deploy"
           Get-Item RAMFlux-*.zip | Format-List Length,Name
 
       - name: Smoke test
@@ -66,6 +66,26 @@ jobs:
           & "$env:USERPROFILE\.dotnet\tools\wix.exe" build --help | Out-Null
           if ((Get-Item "RAMFlux-${{ github.sha }}.msi").Length -lt 10MB) { throw "MSI too small, missing DLLs?" }
           Write-Host "CI passed: MSI contains dependencies"
+
+      - name: Smoke test CLI
+        shell: msys2 {0}
+        run: |
+          set -e
+          export PATH="/ucrt64/bin:$PATH"
+          ./build2/RAMFlux.exe --report --json > report.json
+          test -s report.json
+          grep -q '"totalGB"' report.json
+          ./build2/RAMFlux.exe --status --json > status.json
+          test -s status.json
+          grep -q '"version"' status.json
+          ./build2/RAMFlux.exe --config show --json > config.json
+          test -s config.json
+          ./build2/RAMFlux.exe --profile balanced --json > profile.json
+          grep -q '"profileName":"Balanced"' profile.json
+          ./build2/RAMFlux.exe --export smoke_export.json --json > export.json
+          test -s smoke_export.json
+          grep -q '"exported":true' export.json
+          echo "CLI smoke passed"
 
       - name: Sign artifacts (production cert)
         # Runs only when the PFX secret is configured. Without it, artifacts

@@ -4,28 +4,28 @@ All version strings must be updated together on each release.
 
 ## Files to Update
 
-| File | Field | Example (v2.53.1) |
+| File | Field | Example (v2.54.0) |
 |------|-------|-------------------|
-| `src/shared/Constants.h:9` | `APP_VERSION` | `"2.53.1"` |
-| `CMakeLists.txt:2` | `project(VERSION ...)` | `2.53.1` |
-| `installer.wxs:4` | `Package Version` | `"2.53.1"` |
-| `resources/app.rc:4-5` | `FILEVERSION` / `PRODUCTVERSION` | `2,53,1,0` |
-| `resources/app.rc:18,23` | `FileVersion` / `ProductVersion` | `"2.53.1.0"` |
-| `resources/helper.rc:4-5` | `FILEVERSION` / `PRODUCTVERSION` | `2,53,1,0` |
-| `resources/helper.rc:18,23` | `FileVersion` / `ProductVersion` | `"2.53.1.0"` |
-| `resources/app.manifest:6` | `assemblyIdentity version` | `"2.53.1.0"` |
-| `resources/helper.manifest:6` | `assemblyIdentity version` | `"2.53.1.0"` |
-| `resources/manual_pt.txt:4` | Version text | `Versão 2.53.1` (+ changelog entry) |
-| `resources/manual_en.txt:4` | Version text | `Version 2.53.1` (+ changelog entry) |
-| `README.md:5` | version badge | `version-2.53.1` |
-| `CHANGELOG.md:3` | release section | `## [2.53.1] - YYYY-MM-DD` |
-| `scripts/package_portable.ps1:2` | default `$Version` | `"2.53.1"` |
-| `.github/workflows/ci.yml` | portable step version | `2.53.1` |
+| `src/shared/Constants.h:9` | `APP_VERSION` | `"2.54.0"` |
+| `CMakeLists.txt:2` | `project(VERSION ...)` | `2.54.0` |
+| `installer.wxs:4` | `Package Version` | `"2.54.0"` |
+| `resources/app.rc:4-5` | `FILEVERSION` / `PRODUCTVERSION` | `2,54,0,0` |
+| `resources/app.rc:18,23` | `FileVersion` / `ProductVersion` | `"2.54.0.0"` |
+| `resources/helper.rc:4-5` | `FILEVERSION` / `PRODUCTVERSION` | `2,54,0,0` |
+| `resources/helper.rc:18,23` | `FileVersion` / `ProductVersion` | `"2.54.0.0"` |
+| `resources/app.manifest:6` | `assemblyIdentity version` | `"2.54.0.0"` |
+| `resources/helper.manifest:6` | `assemblyIdentity version` | `"2.54.0.0"` |
+| `resources/manual_pt.txt:4` | Version text | `Versão 2.54.0` (+ changelog entry) |
+| `resources/manual_en.txt:4` | Version text | `Version 2.54.0` (+ changelog entry) |
+| `README.md:5` | version badge | `version-2.54.0` |
+| `CHANGELOG.md:3` | release section | `## [2.54.0] - YYYY-MM-DD` |
+| `scripts/package_portable.ps1:2` | default `$Version` | `"2.54.0"` |
+| `.github/workflows/ci.yml` | portable step version | `2.54.0` |
 | `Docs/ROADMAP.md` | sync with root `ROADMAP.md` | copy after edits |
 ...
-- `FILEVERSION`/`PRODUCTVERSION` string uses dots: `"2.53.1.0"`
-- `APP_VERSION` uses dots: `"2.53.1"`
-- Manifest version uses dots: `"2.53.1.0"`
+- `FILEVERSION`/`PRODUCTVERSION` string uses dots: `"2.54.0.0"`
+- `APP_VERSION` uses dots: `"2.54.0"`
+- Manifest version uses dots: `"2.54.0.0"`
 
 ## Critical: every deployed runtime file must be listed in installer.wxs
 `windeployqt6` may pull new DLLs (e.g. `Qt6Concurrent.dll`) **and new plugin
@@ -35,7 +35,7 @@ subdirectories**. The check is recursive: **every file** under
 `installer.wxs`, or the MSI ships without it.
 
 Past incidents: `libbrotlidec.dll` (v2.51.0) and the image-format/network
-plugins `qicns/qjp2/qmng/qtga/qtiff/qwbmp/qwebp/qglib` (v2.53.1 - the old
+plugins `qicns/qjp2/qmng/qtga/qtiff/qwbmp/qwebp/qglib` (v2.54.0 - the old
 checklist only compared the deploy root).
 
 Verification (must print `OK` before packaging):

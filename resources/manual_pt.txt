@@ -1,7 +1,7 @@
 ==============================
         RAMFlux - Manual do Usuário
 ==============================
-Versão 2.53.1
+Versão 2.54.0
 
 ÍNDICE
 1. Introdução
@@ -753,7 +753,15 @@ Auditoria Segurança, Thread Safety & Corretude v4 (v2.44.1):
 - BAIXO: ConfigIO — casts double-para-uint64 protegidos
   contra valores negativos
 
-Versão 2.53.1 — Correções da Auditoria (corretude + segurança):
+Versão 2.54.0 - Lote 1 de Evoluções (CLI, QoS persistente, single-instance):
+- Single-instance na GUI: segunda instância apenas foca a janela existente
+- Regras de QoS persistentes (qosRules/qosEnabled), com Adicionar/Remover/Limpar
+  na aba QoS e exportação/importação pelo ConfigIO
+- Flag aiHeuristics agora pausa as heurísticas (QoS continua ativo)
+- CLI: --status, --profile, --config show/set, --export e --benchmark --json
+- Licença MIT explícita (LICENSE) e smoke test de CLI no CI
+
+Versão 2.53.1 - Correções da Auditoria (corretude + segurança):
 - Corrigido o privilégio usado para limpar standby/modified/working set
   (SeProfileSingleProcessPrivilege; a limpeza era silenciosamente inócua)
 - Helper não fica mais como zumbi elevado; tarefa de logon elevada é

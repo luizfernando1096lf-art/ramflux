@@ -7,6 +7,8 @@
 #include "profiles/ProfileManager.h"
 #include "rules/ProcessRulesEngine.h"
 #include "rules/RuleTypes.h"
+#include "ai/HeuristicEngine.h"
+#include "shared/Constants.h"
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -17,7 +19,48 @@
 
 namespace RAMFlux::IO {
 
-static constexpr const char* EXPORT_VERSION = "2.27.0";
+static constexpr int MAX_QOS_RULES = 100;
+
+static bool isInternalSettingKey(const QString& key) {
+    const QString k = key.toLower();
+    return k.startsWith("processrules") || k.startsWith("qosrules") || k.startsWith("qosenabled");
+}
+
+static QJsonObject qosEntryToJson(const ExportData::QoSEntry& qe) {
+    QJsonObject obj;
+    obj["processPattern"] = QString::fromStdString(qe.processPattern);
+    obj["minWorkingSetBytes"] = static_cast<qint64>(qe.minWorkingSetBytes);
+    obj["maxWorkingSetBytes"] = static_cast<qint64>(qe.maxWorkingSetBytes);
+    obj["maxCommitBytes"] = static_cast<qint64>(qe.maxCommitBytes);
+    obj["pagePriority"] = qe.pagePriority;
+    obj["ioPriority"] = qe.ioPriority;
+    obj["efficiencyMode"] = qe.efficiencyMode;
+    obj["killOnViolation"] = qe.killOnViolation;
+    obj["active"] = qe.active;
+    return obj;
+}
+
+static bool jsonToQosEntry(const QJsonObject& obj, ExportData::QoSEntry& qe) {
+    const QString pattern = obj["processPattern"].toString().trimmed();
+    if(pattern.isEmpty() || pattern == "*" || pattern.size() < 2 || pattern.size() > 64) return false;
+    qe = ExportData::QoSEntry{};
+    qe.processPattern = pattern.toStdString();
+    auto bytes = [&](const char* key) -> uint64_t {
+        double v = obj[key].toDouble(0.0);
+        if(!(v > 0.0)) return 0;
+        if(v > 1.0e15) v = 1.0e15;
+        return static_cast<uint64_t>(v);
+    };
+    qe.minWorkingSetBytes = bytes("minWorkingSetBytes");
+    qe.maxWorkingSetBytes = bytes("maxWorkingSetBytes");
+    qe.maxCommitBytes = bytes("maxCommitBytes");
+    qe.pagePriority = std::clamp(obj["pagePriority"].toInt(-1), -1, 7);
+    qe.ioPriority = std::clamp(obj["ioPriority"].toInt(-1), -1, 3);
+    qe.efficiencyMode = obj["efficiencyMode"].toBool(false);
+    qe.killOnViolation = obj["killOnViolation"].toBool(false);
+    qe.active = obj["active"].toBool(true);
+    return true;
+}
 
 static QJsonObject ruleEntryToJson(const ExportData::RuleEntry& re) {
     QJsonObject obj;
@@ -59,7 +102,7 @@ static ExportData::RuleEntry jsonToRuleEntry(const QJsonObject& obj) {
 
 bool exportToFile(const ExportData& data, const QString& filePath) {
     QJsonObject root;
-    root["exportVersion"] = EXPORT_VERSION;
+    root["exportVersion"] = Constants::APP_VERSION;
     root["appName"] = "RAMFlux";
     QJsonObject settingsObj;
     for(auto& kv : data.settings) {
@@ -85,6 +128,12 @@ bool exportToFile(const ExportData& data, const QString& filePath) {
         rulesArr.append(ruleEntryToJson(r));
     }
     root["rules"] = rulesArr;
+    root["qosEnabled"] = data.qosEnabled;
+    QJsonArray qosArr;
+    for(auto& q : data.qosRules) {
+        qosArr.append(qosEntryToJson(q));
+    }
+    root["qosRules"] = qosArr;
     QFile file(filePath);
     if(!file.open(QIODevice::WriteOnly)) return false;
     file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
@@ -96,7 +145,7 @@ ExportData collectExportData() {
     ExportData data;
     QSettings s(QSettings::IniFormat, QSettings::UserScope, "RAMFlux", "RAMFlux");
     for(auto& key : s.allKeys()) {
-        if(key.startsWith("processRules")) continue;
+        if(isInternalSettingKey(key)) continue;
         if(key.size() > 128) continue;
         data.settings.emplace_back(key, s.value(key));
     }
@@ -134,18 +183,45 @@ ExportData collectExportData() {
             data.rules.push_back(re);
         }
     }
+    auto* heuristic = dynamic_cast<AI::HeuristicEngine*>(mm.getModule("HeuristicEngine"));
+    if(heuristic) {
+        auto& qos = heuristic->qos();
+        data.qosEnabled = qos.isEnabled();
+        for(const auto& r : qos.rules()) {
+            ExportData::QoSEntry qe;
+            qe.processPattern = QString::fromStdWString(r.processPattern).toStdString();
+            qe.minWorkingSetBytes = r.minWorkingSetBytes;
+            qe.maxWorkingSetBytes = r.maxWorkingSetBytes;
+            qe.maxCommitBytes = r.maxCommitBytes;
+            qe.pagePriority = r.pagePriority;
+            qe.ioPriority = r.ioPriority;
+            qe.efficiencyMode = r.efficiencyMode;
+            qe.killOnViolation = r.killOnViolation;
+            qe.active = r.active;
+            data.qosRules.push_back(qe);
+        }
+    }
     return data;
 }
 
 bool importFromFile(const QString& filePath, ExportData& outData) {
     QFile file(filePath);
     if(!file.open(QIODevice::ReadOnly)) return false;
+    constexpr qint64 MAX_IMPORT_BYTES = 10LL * 1024 * 1024;
+    if(file.size() <= 0 || file.size() > MAX_IMPORT_BYTES) {
+        Core::Logger::instance().warn("[ConfigIO] Import rejected: file empty or too large");
+        return false;
+    }
     auto doc = QJsonDocument::fromJson(file.readAll());
     file.close();
-    if(doc.isNull()) return false;
+    if(doc.isNull() || !doc.isObject()) return false;
+    outData = ExportData{};
     auto root = doc.object();
     auto settingsObj = root["settings"].toObject();
+    int settingCount = 0;
     for(auto it = settingsObj.begin(); it != settingsObj.end(); ++it) {
+        if(settingCount++ >= 200) break;
+        if(it.key().size() > 128) continue;
         outData.settings.emplace_back(it.key(), it.value().toVariant());
     }
     outData.activeProfileIndex = root["activeProfileIndex"].toInt(1);
@@ -174,6 +250,16 @@ bool importFromFile(const QString& filePath, ExportData& outData) {
         if(re.processPattern == "*") continue;
         outData.rules.push_back(re);
     }
+    outData.qosEnabled = root["qosEnabled"].toBool(true);
+    auto qosArr = root["qosRules"].toArray();
+    int qosCount = 0;
+    for(auto qv : qosArr) {
+        if(qosCount >= MAX_QOS_RULES) break;
+        ExportData::QoSEntry qe;
+        if(!jsonToQosEntry(qv.toObject(), qe)) continue;
+        outData.qosRules.push_back(qe);
+        qosCount++;
+    }
     return true;
 }
 
@@ -191,6 +277,7 @@ bool applyImportData(const ExportData& data) {
         if(kLower.contains("..")) continue;
         if(kLower.startsWith("processrules")) continue;
         if(kLower.startsWith("rules")) continue;
+        if(kLower.startsWith("qos")) continue;
         s.setValue(k, kv.second);
     }
     s.sync();
@@ -221,7 +308,10 @@ bool applyImportData(const ExportData& data) {
         for(auto& oldRule : engine->allRules()) {
             engine->removeRule(oldRule.id);
         }
+        int importedRules = 0;
         for(auto& re : data.rules) {
+            if(importedRules++ >= 100) break;
+            if(re.processPattern.empty() || re.processPattern.size() > 64 || re.processPattern == "*") continue;
             Rules::ProcessRule pr;
             pr.processPattern = re.processPattern;
             {   constexpr int TYPE_MIN = static_cast<int>(Rules::RuleType::CpuPriority);
@@ -247,6 +337,25 @@ bool applyImportData(const ExportData& data) {
             }
             engine->addRule(pr);
         }
+    }
+    auto* heuristic = dynamic_cast<AI::HeuristicEngine*>(mm.getModule("HeuristicEngine"));
+    if(heuristic) {
+        auto& qos = heuristic->qos();
+        qos.clearRules();
+        for(auto& qe : data.qosRules) {
+            QoS::QoSRule rule;
+            rule.processPattern = QString::fromStdString(qe.processPattern).toStdWString();
+            rule.minWorkingSetBytes = qe.minWorkingSetBytes;
+            rule.maxWorkingSetBytes = qe.maxWorkingSetBytes;
+            rule.maxCommitBytes = qe.maxCommitBytes;
+            rule.pagePriority = std::clamp(qe.pagePriority, -1, 7);
+            rule.ioPriority = std::clamp(qe.ioPriority, -1, 3);
+            rule.efficiencyMode = qe.efficiencyMode;
+            rule.killOnViolation = qe.killOnViolation;
+            rule.active = qe.active;
+            qos.addRule(rule);
+        }
+        qos.setEnabled(data.qosEnabled);
     }
     Core::Logger::instance().info("Settings imported and applied (restart recommended)");
     return true;

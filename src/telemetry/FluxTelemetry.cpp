@@ -47,16 +47,16 @@ bool FluxTelemetry::initialize() {
 
     HANDLE hReq = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     HANDLE hLow = CreateMemoryResourceNotification(LowMemoryResourceNotification);
-    m_collectionRequest.store(hReq, std::memory_order_release);
-    m_memoryLowEvent.store(hLow, std::memory_order_release);
-
     if (!hReq || !hLow) {
         Logger::instance().error("[FluxTelemetry] Failed to create event handles");
-        HANDLE tmp = m_collectionRequest.exchange(nullptr);
-        if(tmp) CloseHandle(tmp);
-        tmp = m_memoryLowEvent.exchange(nullptr);
-        if(tmp) CloseHandle(tmp);
+        if(hReq) CloseHandle(hReq);
+        if(hLow) CloseHandle(hLow);
         return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_handleMutex);
+        m_collectionRequest.store(hReq, std::memory_order_release);
+        m_memoryLowEvent.store(hLow, std::memory_order_release);
     }
 
     m_running = true;
@@ -73,11 +73,10 @@ void FluxTelemetry::shutdown() {
         if (m_thread.joinable()) m_thread.join();
     }
     {
+        std::lock_guard<std::mutex> lock(m_handleMutex);
         HANDLE h = m_collectionRequest.exchange(nullptr, std::memory_order_acq_rel);
         if (h) CloseHandle(h);
-    }
-    {
-        HANDLE h = m_memoryLowEvent.exchange(nullptr, std::memory_order_acq_rel);
+        h = m_memoryLowEvent.exchange(nullptr, std::memory_order_acq_rel);
         if (h) CloseHandle(h);
     }
     Logger::instance().info("[FluxTelemetry] Shutdown complete");
@@ -131,6 +130,12 @@ void FluxTelemetry::collectionLoop() {
 
         if (!m_running) break;
 
+        // Clear the request BEFORE collecting so a request arriving during collection is not lost.
+        if (result == WAIT_OBJECT_0) {
+            HANDLE hReqReset = m_collectionRequest.load(std::memory_order_acquire);
+            if (hReqReset) ResetEvent(hReqReset);
+        }
+
         if (result != WAIT_FAILED && result != WAIT_ABANDONED_0) {
             try {
                 auto snapshot = m_collector->collect();
@@ -152,11 +157,6 @@ void FluxTelemetry::collectionLoop() {
             }
         }
 
-        {
-            HANDLE hReq = m_collectionRequest.load(std::memory_order_acquire);
-            if (hReq) ResetEvent(hReq);
-        }
-
         if (result == WAIT_OBJECT_0 + 1) {
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
         }
@@ -173,6 +173,7 @@ void FluxTelemetry::setPollingInterval(int ms) {
 }
 
 void FluxTelemetry::requestCollection() {
+    std::lock_guard<std::mutex> lock(m_handleMutex);
     HANDLE h = m_collectionRequest.load(std::memory_order_acquire);
     if (h) SetEvent(h);
 }
