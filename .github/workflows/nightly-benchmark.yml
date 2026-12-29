@@ -1,0 +1,129 @@
+name: Nightly Benchmark
+
+on:
+  schedule:
+    # Every day at 03:00 UTC
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+jobs:
+  nightly-benchmark:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-charts
+            mingw-w64-ucrt-x86_64-qt6-tools
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-make
+            mingw-w64-ucrt-x86_64-ninja
+
+      - name: Configure
+        shell: msys2 {0}
+        run: |
+          cmake -B build2 -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        shell: msys2 {0}
+        run: |
+          cmake --build build2 --config Release -j 8
+
+      - name: Run unit tests
+        shell: msys2 {0}
+        env:
+          QT_FORCE_STDERR_LOGGING: "1"
+        run: |
+          ctest --test-dir build2 --output-on-failure
+
+      - name: Deploy Qt dependencies
+        shell: msys2 {0}
+        run: |
+          mkdir -p build2/deploy
+          cp build2/RAMFlux.exe build2/RAMFluxHelper.exe build2/deploy/
+          windeployqt6.exe build2/deploy/RAMFlux.exe --release
+          test -f build2/deploy/libbrotlidec.dll || (echo "libbrotlidec.dll missing!" && exit 1)
+          test -f build2/deploy/Qt6Core.dll || (echo "Qt6Core.dll missing!" && exit 1)
+
+      - name: Setup WiX
+        run: |
+          dotnet tool install --global wix --version 4.0.5
+          & "$env:USERPROFILE\.dotnet\tools\wix.exe" extension add -g WixToolset.UI.wixext/4.0.5
+
+      - name: Build MSI
+        shell: pwsh
+        run: |
+          & "$env:USERPROFILE\.dotnet\tools\wix.exe" build installer.wxs -o RAMFlux-nightly.msi -ext WixToolset.UI.wixext
+          if (!(Test-Path "RAMFlux-nightly.msi")) { throw "MSI not built" }
+          Get-Item "RAMFlux-nightly.msi" | Format-List Length,Name
+
+      - name: Install MSI silently (clean runner)
+        shell: pwsh
+        run: |
+          $msi = (Resolve-Path "RAMFlux-nightly.msi").Path
+          $log = "$env:RUNNER_TEMP\msi-install.log"
+          $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart', '/l*v', "`"$log`"") -Wait -PassThru
+          if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) {
+            if (Test-Path $log) { Get-Content $log -Tail 80 }
+            throw "MSI install failed with exit code $($p.ExitCode)"
+          }
+          $exe = "${env:ProgramFiles}\RAMFlux\RAMFlux.exe"
+          if (!(Test-Path $exe)) { throw "Installed executable not found: $exe" }
+          Write-Host "Installed MSI to: $exe"
+
+      - name: Smoke CLI from installed MSI (--status --json)
+        shell: pwsh
+        run: |
+          $exe = "${env:ProgramFiles}\RAMFlux\RAMFlux.exe"
+          $p = Start-Process -FilePath $exe -ArgumentList @('--status', '--json') -Wait -PassThru -NoNewWindow `
+            -RedirectStandardOutput "status.json" -RedirectStandardError "status.err.txt"
+          if (Test-Path "status.err.txt") { Get-Content "status.err.txt" }
+          if ($p.ExitCode -ne 0) { throw "--status failed with exit code $($p.ExitCode)" }
+          $raw = Get-Content "status.json" -Raw
+          if ([string]::IsNullOrWhiteSpace($raw)) { throw "status.json is empty" }
+          Write-Host $raw
+          $status = $raw | ConvertFrom-Json
+          if (-not $status.version) { throw "status JSON missing version" }
+
+      - name: Run benchmark (--bench-no-pressure)
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $exe = "${env:ProgramFiles}\RAMFlux\RAMFlux.exe"
+          $outDir = Join-Path $PWD "benchmark_out"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $argsList = @('--benchmark', '5', '5', '--bench-no-pressure', '--json', '--bench-output', $outDir)
+          $p = Start-Process -FilePath $exe -ArgumentList $argsList -Wait -PassThru -NoNewWindow `
+            -RedirectStandardOutput "benchmark.json" -RedirectStandardError "benchmark.err.txt"
+          if (Test-Path "benchmark.err.txt") { Get-Content "benchmark.err.txt" }
+          $raw = Get-Content "benchmark.json" -Raw
+          Write-Host $raw
+          if ($p.ExitCode -ne 0) { throw "Benchmark failed with exit code $($p.ExitCode)" }
+          if ([string]::IsNullOrWhiteSpace($raw)) { throw "benchmark.json is empty" }
+          $b = $raw | ConvertFrom-Json
+          if ($null -eq $b.hardFaultsDelta) { throw "benchmark JSON missing hardFaultsDelta" }
+          if ($null -eq $b.standbyReclaimedBytes) { throw "benchmark JSON missing standbyReclaimedBytes" }
+          if ($null -eq $b.efficiencyScore) { throw "benchmark JSON missing efficiencyScore" }
+
+      - name: Upload benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-benchmark-${{ github.run_id }}
+          if-no-files-found: warn
+          path: |
+            RAMFlux-nightly.msi
+            status.json
+            status.err.txt
+            benchmark.json
+            benchmark.err.txt
+            benchmark_out/**
+            build2/deploy/*.log

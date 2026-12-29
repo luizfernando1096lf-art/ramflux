@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 RAMFlux Technologies
 #pragma once
+#include "DedupAccounting.h"
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -15,7 +16,10 @@ struct DedupProcessStats {
     std::wstring name;
     uint64_t totalPagesScanned{0};
     uint64_t zeroPages{0};
+    // Pages in duplicate groups beyond the first copy (attributable duplicates).
     uint64_t duplicatePages{0};
+    // Potential estimate only: zeroPages*4KB + duplicatePages*4KB.
+    // Nothing is shared or reclaimed by the dedup scanner.
     uint64_t estimatedSavingsBytes{0};
     double zeroRatio{0.0};
 };
@@ -28,9 +32,16 @@ struct DedupCandidateGroup {
 };
 struct DedupReport {
     bool scanned{false};
+    // Honesty flags: the scanner never shares or reclaims pages today.
+    bool detectionOnly{true};
+    bool pagesShared{false};
     std::vector<DedupProcessStats> processStats;
     std::vector<DedupCandidateGroup> candidates;
+    // Upper-bound estimate from sampled identical pages (non-zero groups),
+    // not memory reclaimed by RAMFlux.
     uint64_t totalEstimatedSavingsBytes{0};
+    // Zero pages observed in the sample (trim candidate, not auto-reclaimed).
+    uint64_t totalZeroPagePotentialBytes{0};
     int totalCandidates{0};
     int pagesHashed{0};
     std::chrono::steady_clock::time_point lastScan;
@@ -50,7 +61,7 @@ public:
     static constexpr size_t MAX_PROCESSES{10};
     static constexpr size_t MAX_PAGES_PER_PROCESS{512};
     static constexpr size_t MAX_REGIONS{256};
-    static constexpr size_t PAGE_SIZE{4096};
+    static constexpr size_t PAGE_SIZE{static_cast<size_t>(DEDUP_PAGE_SIZE)};
 private:
     struct PageHash {
         uint64_t hash;

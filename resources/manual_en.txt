@@ -1,7 +1,7 @@
 ==============================
         RAMFlux - User Manual
 ==============================
-Version 2.54.0
+Version 2.55.0
 
 TABLE OF CONTENTS
 1. Introduction
@@ -747,6 +747,18 @@ Security, Thread Safety & Correctness Audit v4 (v2.44.1):
 - LOW: helper privilege now disabled on error paths
 - LOW: ConfigIO — double-to-uint64 casts guarded against
   negative values
+
+Version 2.55.0 - Evolutions Batch 2 (tests, CI, honest dedup, absolute metrics):
+- Automated test suite RAMFluxTests (Qt6Test + CTest) for benchmark analysis,
+  dedup accounting, CLI settings, config serialization and QoS persistence;
+  CI fixed (secrets removed from if, deploy dir, relative installer paths)
+  and now runs ctest
+- Dedup is explicitly detection-only (REAL_COW_DEDUP_IMPLEMENTED=false): the
+  estimate is (k-1)*4KB and the UI/logs state nothing is shared or reclaimed
+- Benchmark reports absolute hardFaultsDelta (faults/s, negative is better)
+  and standbyReclaimedBytes in JSON, Markdown, CLI and the Benchmark tab
+- Nightly workflow installs the MSI on a clean runner and runs --status --json
+  and --benchmark 5 5 --bench-no-pressure --json, uploading artifacts
 
 Version 2.54.0 - Evolutions Batch 1 (CLI, persistent QoS, single-instance):
 - GUI single-instance guard: a second launch focuses the existing window

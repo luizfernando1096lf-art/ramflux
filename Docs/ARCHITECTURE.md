@@ -234,6 +234,13 @@ Process rules engine and watchdog.
 
 **Main thread:** UI only
 
+## Testes, CI e Métricas Honestas (v2.55.0)
+
+- **Testes**: `RAMFluxTests` (Qt6Test/CTest, `tests/`) exercita lógica pura extraída: `BenchmarkAnalyzer` (estatísticas, deltas absolutos, score, sanitização de prefixo), `DedupAccounting` (`REAL_COW_DEDUP_IMPLEMENTED`, `(k-1)*PAGE_SIZE`), `CliSettings` (perfis, allowlist/clamp, canonical keys), `ConfigSerialization` (export/import JSON com caps e sanitização) e `MemoryQoS` (persistência com `QSettings` redirecionado para diretório temporário e stubs de `NtApi`/`ProcessCache`). No CI roda `ctest --test-dir build2 --output-on-failure`.
+- **Dedup detection-only**: `src/dedup/DedupAccounting.h` define `REAL_COW_DEDUP_IMPLEMENTED=false`. `MemoryDedup::scan` estima apenas o limite superior de páginas idênticas (`(k-1)*4KB`) e o potencial de páginas zero; `DedupReport` carrega `detectionOnly=true`/`pagesShared=false`. `DedupWidget` e logs informam explicitamente que nada é compartilhado ou recuperado; COW real fica para v3.0.
+- **Benchmark absoluto**: `BenchmarkReport::hardFaultsDelta` (pós-otimização menos baseline, faults/s) e `standbyReclaimedBytes` (bytes, clampado em >=0) são calculados em `BenchmarkAnalyzer::computeReport` e expostos em JSON/Markdown, CLI `--benchmark --json`, log de console e `BenchmarkWidget`.
+- **Workflows**: `.github/workflows/ci.yml` compila, testa, empacota MSI/ZIP e roda smoke CLI; `.github/workflows/nightly-benchmark.yml` (cron + dispatch) instala o MSI silenciosamente em `windows-latest`, executa `--status --json` e `--benchmark 5 5 --bench-no-pressure --json` do executável instalado e publica os artefatos.
+
 ## CLI & Single-Instance (v2.54.0)
 
 - `src/main.cpp` parses all CLI flags before `QApplication`; one-shot commands (`--report`, `--status`, `--config`, `--profile`, `--export`, `--clean`, `--optimize`, `--benchmark`) exit after printing their output. JSON goes to `stdout`, logs to `RAMFlux.log`.

@@ -86,6 +86,11 @@ struct BenchmarkReport {
     double hardFaultChangePct{0.0};
     double pressureReductionPct{0.0};
     double efficiencyScore{0.0};
+    // Absolute metrics (v2.55.0): hardFaultsDelta is Post-Opt minus Baseline mean
+    // (hard faults/s; negative means fewer faults after optimization).
+    double hardFaultsDelta{0.0};
+    // Absolute standby reclaimed, derived from the phase means (bytes, clamped >= 0).
+    uint64_t standbyReclaimedBytes{0};
     uint64_t totalBytesRecovered{0};
     std::vector<BenchmarkSample> rawSamples;
 };

@@ -23,6 +23,7 @@ jobs:
             mingw-w64-ucrt-x86_64-qt6-tools
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-make
             mingw-w64-ucrt-x86_64-ninja
 
       - name: Configure
@@ -35,16 +36,27 @@ jobs:
         run: |
           cmake --build build2 --config Release -j 8
 
+      - name: Run unit tests
+        shell: msys2 {0}
+        env:
+          QT_FORCE_STDERR_LOGGING: "1"
+        run: |
+          ctest --test-dir build2 --output-on-failure
+
       - name: Deploy Qt dependencies
         shell: msys2 {0}
         run: |
+          mkdir -p build2/deploy
+          cp build2/RAMFlux.exe build2/RAMFluxHelper.exe build2/deploy/
           windeployqt6.exe build2/deploy/RAMFlux.exe --release
           ls -lh build2/deploy/*.dll
           test -f build2/deploy/libbrotlidec.dll || (echo "libbrotlidec.dll missing!" && exit 1)
           test -f build2/deploy/Qt6Core.dll || (echo "Qt6Core.dll missing!" && exit 1)
 
       - name: Setup WiX
-        run: dotnet tool install --global wix --version 4.0.5
+        run: |
+          dotnet tool install --global wix --version 4.0.5
+          & "$env:USERPROFILE\.dotnet\tools\wix.exe" extension add -g WixToolset.UI.wixext/4.0.5
 
       - name: Build MSI
         shell: pwsh
@@ -56,7 +68,7 @@ jobs:
       - name: Package Portable ZIP
         shell: pwsh
         run: |
-          pwsh -File scripts/package_portable.ps1 -Version "2.54.0" -DeployDir "build2/deploy"
+          pwsh -File scripts/package_portable.ps1 -Version "2.55.0" -DeployDir "build2/deploy"
           Get-Item RAMFlux-*.zip | Format-List Length,Name
 
       - name: Smoke test
@@ -90,12 +102,20 @@ jobs:
       - name: Sign artifacts (production cert)
         # Runs only when the PFX secret is configured. Without it, artifacts
         # stay unsigned and the helper/plugin gates fall back to hash-only.
-        if: ${{ secrets.WINDOWS_CERT_PFX_B64 != '' }}
+        # Note: secrets cannot be referenced in an `if:` expression, so the
+        # step always runs and exits early in the script when unset.
+        env:
+          WINDOWS_CERT_PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_B64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         shell: pwsh
         run: |
-          $pfxBytes = [Convert]::FromBase64String("${{ secrets.WINDOWS_CERT_PFX_B64 }}")
+          if ([string]::IsNullOrEmpty($env:WINDOWS_CERT_PFX_B64)) {
+            Write-Host "Signing skipped: WINDOWS_CERT_PFX_B64 not configured"
+            exit 0
+          }
+          $pfxBytes = [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_B64)
           [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\ramflux.pfx", $pfxBytes)
-          $sec = ConvertTo-SecureString "${{ secrets.WINDOWS_CERT_PASSWORD }}" -AsPlainText -Force
+          $sec = ConvertTo-SecureString $env:WINDOWS_CERT_PASSWORD -AsPlainText -Force
           pwsh -File scripts/sign_release.ps1 `
             -Files "build2/deploy/RAMFlux.exe","build2/deploy/RAMFluxHelper.exe","RAMFlux-${{ github.sha }}.msi" `
             -PfxPath "$env:RUNNER_TEMP\ramflux.pfx" -PfxPassword $sec

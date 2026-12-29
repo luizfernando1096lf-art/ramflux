@@ -2,7 +2,7 @@
 
 **Intelligent Memory Orchestrator for Windows**
 
-[![Version](https://img.shields.io/badge/version-2.54.0-blue.svg)](https://github.com/luizfernando1096lf-art/ramflux/releases)
+[![Version](https://img.shields.io/badge/version-2.55.0-blue.svg)](https://github.com/luizfernando1096lf-art/ramflux/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4.svg)](https://github.com/luizfernando1096lf-art/ramflux)
 [![C++](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)](https://en.cppreference.com/w/cpp/20)
 [![Qt](https://img.shields.io/badge/Qt-6.11-41CD52.svg)](https://www.qt.io)
@@ -206,11 +206,19 @@ See [ARCHITECTURE.md](Docs/ARCHITECTURE.md) for full documentation.
 
 ## Versioning
 
-This project follows [Semantic Versioning](https://semver.org/). The current version is **2.54.0**.
+This project follows [Semantic Versioning](https://semver.org/). The current version is **2.55.0**.
 
 | Stream | Version |
 |--------|---------|
-| Latest Release | [v2.54.0](https://github.com/luizfernando1096lf-art/ramflux/releases/tag/v2.54.0) |
+| Latest Release | [v2.55.0](https://github.com/luizfernando1096lf-art/ramflux/releases/tag/v2.55.0) |
+
+### v2.55.0 - Lote 2: Testes Automatizados, CI Executando e Métricas Honestas
+
+**Novidades** (detalhes em [CHANGELOG.md](CHANGELOG.md)):
+- **Testes automatizados + CI corrigido** - suíte `RAMFluxTests` (Qt6Test + CTest) cobrindo análise do benchmark, contabilidade do dedup, parsing da CLI, serialização/validação de config e persistência de QoS; workflow CI corrigido (secrets em `if:` quebravam o arquivo, deploy dir ausente, caminhos absolutos no `installer.wxs`) e agora roda `ctest`
+- **Dedup honesto** - `MemoryDedup` é explicitamente **detection-only** (`REAL_COW_DEDUP_IMPLEMENTED=false`), estimativa corrigida para `(k-1)*4KB` com atribuição por processo, e UI/logs deixam claro que nenhuma página é compartilhada ou recuperada (dedup COW real fica para v3.0)
+- **Métricas absolutas do benchmark** - novos campos `hardFaultsDelta` (hard faults/s pós-otimização menos baseline) e `standbyReclaimedBytes` (bytes) em `BenchmarkReport`, JSON, Markdown, CLI `--benchmark --json` e `BenchmarkWidget`
+- **Workflow noturno** - `.github/workflows/nightly-benchmark.yml` compila, testa, gera o MSI, instala silenciosamente em runner limpo e executa `--status --json` e `--benchmark 5 5 --bench-no-pressure --json`, publicando os artefatos
 
 ### v2.54.0 - Lote 1 de Evoluções: CLI, QoS Persistente e Single-Instance
 

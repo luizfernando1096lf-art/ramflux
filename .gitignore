@@ -6,3 +6,7 @@
 !LICENSE
 !Docs/
 !Docs/**
+!.github/
+!.github/**
+!tests/
+!tests/**

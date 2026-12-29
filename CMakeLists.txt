@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(RAMFlux VERSION 2.54.0 LANGUAGES CXX)
+project(RAMFlux VERSION 2.55.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -7,13 +7,15 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wpedantic -Wno-unused-par
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets Charts Network Concurrent)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Charts Network Concurrent Test)
+include(CTest)
 
 set(CORE_SOURCES
     src/core/EventBus.cpp
     src/core/FluxCore.cpp
     src/core/Logger.cpp
     src/core/ModuleManager.cpp
+    src/shared/CliSettings.cpp
 )
 
 set(TELEMETRY_SOURCES
@@ -104,6 +106,7 @@ set(CLASSIFIER_SOURCES
 
 set(BENCHMARK_SOURCES
     src/benchmark/BenchmarkRunner.cpp
+    src/benchmark/BenchmarkAnalyzer.cpp
 )
 
 set(DIAGNOSTICS_SOURCES
@@ -116,6 +119,7 @@ set(POWER_SOURCES
 
 set(IO_SOURCES
     src/io/ConfigIO.cpp
+    src/io/ConfigSerialization.cpp
     src/io/UpdateChecker.cpp
 )
 
@@ -242,7 +246,11 @@ add_executable(RAMFlux
     src/ui/SchedulerDashboardWidget.h
     src/ui/ThemeManager.h
     src/shared/Constants.h
+    src/shared/CliSettings.h
     src/shared/ProcessUtils.h
+    src/dedup/DedupAccounting.h
+    src/benchmark/BenchmarkAnalyzer.h
+    src/io/ConfigSerialization.h
     src/helper/HelperClient.h
     src/rules/ProcessRulesEngine.h
     src/rules/RuleTypes.h
@@ -275,3 +283,33 @@ set_target_properties(RAMFlux PROPERTIES
 target_sources(RAMFlux PRIVATE
     resources/app.rc
 )
+
+if(BUILD_TESTING)
+    add_executable(RAMFluxTests
+        tests/test_main.cpp
+        tests/test_stubs.cpp
+        tests/TestBenchmarkAnalyzer.h
+        tests/TestBenchmarkAnalyzer.cpp
+        tests/TestDedupAccounting.h
+        tests/TestDedupAccounting.cpp
+        tests/TestCliSettings.h
+        tests/TestCliSettings.cpp
+        tests/TestConfigSerialization.h
+        tests/TestConfigSerialization.cpp
+        tests/TestQosPersistence.h
+        tests/TestQosPersistence.cpp
+        src/benchmark/BenchmarkAnalyzer.cpp
+        src/shared/CliSettings.cpp
+        src/io/ConfigSerialization.cpp
+        src/qos/MemoryQoS.cpp
+        src/core/Logger.cpp
+    )
+    target_include_directories(RAMFluxTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(RAMFluxTests PRIVATE
+        Qt6::Core
+        Qt6::Test
+    )
+    add_test(NAME RAMFluxTests COMMAND RAMFluxTests)
+endif()

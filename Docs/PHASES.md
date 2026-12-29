@@ -3,6 +3,7 @@
 
 # RAMFlux Development Phases
 
+> **Status v2.55.0 (Lote 2 de evoluções)**: suíte de testes automatizados `RAMFluxTests` (Qt6Test + CTest) para benchmark, dedup, CLI, config e QoS; CI corrigido (secrets fora do `if`, deploy dir criado, `installer.wxs` com caminhos relativos, `ctest` no pipeline); dedup explicitamente detection-only (`REAL_COW_DEDUP_IMPLEMENTED=false`, estimativa `(k-1)*4KB`, aviso na UI/logs); benchmark com `hardFaultsDelta` e `standbyReclaimedBytes` absolutos (JSON/Markdown/CLI/UI); workflow noturno instala o MSI em runner limpo e roda `--benchmark --bench-no-pressure --json`
 > **Status v2.54.0 (Lote 1 de evoluções)**: single-instance da GUI (`QLocalServer`), regras de QoS persistentes (`qosRules`/`qosEnabled`) com UI de adicionar/remover/limpar e export/import (`ConfigIO`), flag `aiHeuristics` aplicada ao `HeuristicEngine` (`setEnabled`), CLI ampliada (`--status`, `--profile`, `--config show/set`, `--export`, `--benchmark --json` no stdout), licença MIT explícita (`LICENSE` + README), smoke test de CLI no CI (v2.53.1)
 > **Status v2.53.1**: Phases 1-41 concluídos.
 > - Oitava auditoria (corretude + segurança): privilégio correto para listas de memória (`SeProfileSingleProcessPrivilege`), helper sem zumbi elevado, `isProtectedInstallPath` fail-closed, guarda de processos críticos em QoS/watchdog/UI, pinning de publisher em plugins, score de pressão único (calibrado), `PRESSURE_CRITICAL_MIN`, fila de disco fracionária, filtro case-insensitive no import (v2.53.1)

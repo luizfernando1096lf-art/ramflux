@@ -2,13 +2,13 @@
 
 > Visão: ser o `Process Lasso + RAMMap + ISLC` em um só, mas inteligente, seguro e comprovadamente eficaz.
 >
-> **Status: v2.54.0 (dez/2026)** — checkboxes atualizados contra o código real; itens parciais estão anotados.
+> **Status: v2.55.0 (dez/2026)** — checkboxes atualizados contra o código real; itens parciais estão anotados.
 
 ## Matriz Esforço x Impacto
 
 | Ideia | Impacto | Esforço | Fase | Status |
 |-------|---------|---------|------|--------|
-| CI: windeployqt + teste MSI em VM limpa | Alto (evita bug Brotli) | Baixo | 2.52 | Parcial (build + MSI + ZIP + smoke CLI) |
+| CI: windeployqt + teste MSI em VM limpa | Alto (evita bug Brotli) | Baixo | 2.52 | Feito (CI corrigado + workflow noturno instala o MSI e roda `--benchmark`) |
 | Portable ZIP + CLI `--json` | Alto | Baixo | 2.52 | Feito |
 | Off-UI thread (M1/M2) | Alto (fim dos travamentos) | Médio | 2.52 | Feito |
 | Standby por prioridade (não só limpar) | Muito Alto | Médio | 2.52 | Parcial (low-priority purge + IO-aware) |
@@ -16,18 +16,18 @@
 | Timeline de memória + explicabilidade | Alto | Médio | 2.53 | Feito |
 | HeuristicEngine preditivo (60s) | Muito Alto | Alto | 2.53 | Feito |
 | Perfis auto-aprendidos por exe | Muito Alto | Alto | 2.53 | Pendente |
-| Métrica "MB sem hard faults" | Alto | Baixo | 2.53 | Parcial (percentuais; faltam deltas absolutos) |
-| Dedup COW real | Muito Alto | Muito Alto | 3.0 | Pendente (apenas scanner/protótipo) |
+| Métrica "MB sem hard faults" | Alto | Baixo | 2.53 | Feito (percentuais + `hardFaultsDelta`/`standbyReclaimedBytes` absolutos) |
+| Dedup COW real | Muito Alto | Muito Alto | 3.0 | Pendente (scanner detection-only honesto; não compartilha páginas) |
 | NUMA/cache-aware dinâmico | Alto | Alto | 3.0 | Parcial (rebalance por node; sem LLC/thread affinity) |
 | WSL2/vmmem + VRAM orchestration | Médio | Médio | 3.0 | Pendente |
-| Testes automatizados + CI executando | Alto | Médio | 2.54 | Pendente |
+| Testes automatizados + CI executando | Alto | Médio | 2.55 | Feito (`RAMFluxTests`/QtTest + CTest no CI e no noturno) |
 
 ---
 
 ## Fase 1 — v2.52 Fundação Sólida (concluída em grande parte)
 
 ### 1. Confiabilidade Primeiro
-- [ ] **CI blindado:** `windeployqt6` + MSI + portable ZIP + smoke CLI (`--report`, `--status`, `--config`, `--profile`, `--export`) já rodam no CI; falta instalar o MSI em `windows-latest` limpo e rodar `RAMFlux.exe --benchmark` (job noturno)
+- [x] **CI blindado:** `windeployqt6` + MSI + portable ZIP + smoke CLI (`--report`, `--status`, `--config`, `--profile`, `--export`) rodam no CI; workflow noturno (`nightly-benchmark.yml`) instala o MSI em `windows-latest` limpo e roda `RAMFlux.exe --benchmark --bench-no-pressure --json`
 - [ ] **Reversão 100%:** teste de caos — matar processo no meio de `applyGameOptimizations` e garantir restore. Fuzz em `MemoryQoS` (reversão transacional já implementada; falta teste automatizado)
 - [x] **Off-UI thread:** coleta em `FluxTelemetry`/`MemoryCollector` fora da UI; UI consome `MemorySnapshot` via `EventBus`/`QtConcurrent` + `QFutureWatcher`
 
@@ -45,7 +45,7 @@
 
 - [x] **Timeline:** `HistoryChart` com múltiplas séries (load/pressure/overlay) + marcadores `GAME`/`MINER` + label explicativo
 - [x] **Explicabilidade:** `m_explainLabel` ("Pressão X% ..." + previsão 60s)
-- [ ] **Métrica honesta:** `BenchmarkRunner` reporta `hardFaultChangePct`, `standbyReductionPct`, `totalBytesRecovered`, `efficiencyScore`; faltam `hardFaultsDelta` e `standbyReclaimed` absolutos
+- [x] **Métrica honesta:** `BenchmarkRunner` reporta `hardFaultChangePct`, `standbyReductionPct`, `totalBytesRecovered`, `efficiencyScore` e os absolutos `hardFaultsDelta` (faults/s pós-opt menos baseline) e `standbyReclaimedBytes` (bytes) em JSON, Markdown, CLI e UI
 - [x] **HeuristicEngine preditivo:** regressão linear em `faultTrend + standbyGB` → prever pressão 60s, agir antes (`PressurePredicted`)
 - [ ] **Perfis auto-aprendidos:** se `exe` tem `avgWorkingSet > 1GB` e `peak > 2GB` em 3 execuções, auto-criar regra `PAGE_PRIORITY_LOW` para background
 - [x] **Persistência QoS + regras:** regras de QoS persistidas em `QSettings` (`qosRules`/`qosEnabled`), com UI de adicionar/remover/limpar e export/import no `ConfigIO`
@@ -54,7 +54,7 @@
 
 ## Fase 3 — v3.0 Domínio (2-3 meses)
 
-- [ ] **Dedup COW:** `VirtualAlloc2` + `MEM_WRITE_WATCH` + hash FNV — único no Windows consumer (hoje `MemoryDedup::tryOfferDuplicates` é protótipo que apenas registra)
+- [ ] **Dedup COW:** `VirtualAlloc2` + `MEM_WRITE_WATCH` + hash FNV — único no Windows consumer (hoje `MemoryDedup` é scanner **detection-only** honesto: `REAL_COW_DEDUP_IMPLEMENTED=false`, não compartilha/recupera páginas e a UI avisa isso)
 - [ ] **NUMA dinâmico:** migrar threads com `SetThreadGroupAffinity` baseado em `LLC miss` via `NtQuerySystemInformation` (hoje `balanceNumaIfNeeded` só rebalanceia por node)
 - [ ] **VRAM + WSL2:** `getVideoMemoryInfo()` já existe — orquestrar `vmmem` e VRAM juntos. Limitar `WSL2` via `.wslconfig` dinâmico
 - [x] **Export/import de regras:** `ProcessRules` + QoS em JSON (`ConfigIO::exportToFile`/`importFromFile`, menu File > Export/Import)
@@ -65,7 +65,7 @@
 ## Próximos lotes (evoluções)
 
 - [x] **Lote 1 (v2.54.0):** single-instance da GUI, persistência + UI de regras QoS, `aiHeuristics` aplicado ao engine, CLI (`--status`, `--profile`, `--config`, `--export`, `--benchmark --json`), docs/licença sincronizadas, smoke CLI no CI
-- [ ] **Lote 2:** testes automatizados + CI executando; honestidade do dedup (scanner vs dedup real); métricas absolutas do benchmark; `--benchmark` noturno
+- [x] **Lote 2 (v2.55.0):** testes automatizados (`RAMFluxTests`/QtTest + CTest) e CI corrigido/executando; honestidade do dedup (scanner detection-only, estimativa `(k-1)*4KB`, aviso na UI/logs); métricas absolutas do benchmark (`hardFaultsDelta`, `standbyReclaimedBytes`); workflow noturno `--benchmark` com MSI instalado em runner limpo
 - [ ] **Lote 3:** perfis auto-aprendidos por exe, i18n (`translations/`), SDK de plugins com exemplo, standby por prioridade 0-7
 
 ## Como medir sucesso

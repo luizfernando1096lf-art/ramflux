@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.55.0] - 2026-12-29
+
+### Lote 2 — Testes automatizados, CI executando, dedup honesto e métricas absolutas
+
+- **Testes automatizados** — alvo `RAMFluxTests` (Qt6Test + CTest) com `tests/`: análise do benchmark (`BenchmarkAnalyzer`), contabilidade do dedup (`DedupAccounting`), parsing/allowlist da CLI (`CliSettings`), serialização/validação do JSON de configuração (`ConfigSerialization`) e persistência de QoS (`MemoryQoS` com `QSettings` isolado em diretório temporário e stubs de `NtApi`/`ProcessCache`)
+- **Lógica extraída para teste** — `src/benchmark/BenchmarkAnalyzer.h/.cpp`, `src/dedup/DedupAccounting.h`, `src/shared/CliSettings.h/.cpp` (antes em `main.cpp`) e `src/io/ConfigSerialization.h/.cpp` (antes em `ConfigIO.cpp`)
+- **CI corrigido e executando** — removido `secrets` de expressão `if:` (arquivo inválido desde v2.52), passo de assinatura checa `$env:WINDOWS_CERT_PFX_B64`; MSYS2 instala `make`; `build2/deploy` é criado e os executáveis copiados antes do `windeployqt6`; `ctest --test-dir build2 --output-on-failure` roda no CI; extensão WiX registrada no setup
+- **`installer.wxs` portável** — os 57 caminhos absolutos `E:\projetos\RAMFlux\build2\deploy\...` passaram a ser relativos `build2\deploy\...`, permitindo gerar o MSI no CI e em qualquer checkout
+- **Dedup honesto (detection-only)** — `REAL_COW_DEDUP_IMPLEMENTED=false` e `pagesShared=false` no `DedupReport`; estimativa de páginas idênticas corrigida de `(pages - pids)` para `(k - 1) * 4KB` e atribuída por processo de forma consistente (`sum(per-process) == total`); `totalZeroPagePotentialBytes` separado; UI (`DedupWidget`) e logs avisam que nada é compartilhado/recuperado e remetem o dedup COW real à v3.0
+- **Métricas absolutas do benchmark** — `BenchmarkReport` ganha `hardFaultsDelta` (média pós-otimização menos baseline, em faults/s; negativo é melhor) e `standbyReclaimedBytes` (`llround(max(0, standbyMeanBaseline - standbyMeanPostOpt) * 1024^3)`); emitidos no JSON e Markdown do runner, no `--benchmark --json`/console da CLI e no `BenchmarkWidget`; fases ausentes zeram métricas derivadas
+- **Workflow noturno** — `.github/workflows/nightly-benchmark.yml` (cron diário 03:00 UTC + `workflow_dispatch`): build, testes, MSI, instalação silenciosa `msiexec /qn /norestart`, `--status --json` e `--benchmark 5 5 --bench-no-pressure --json --bench-output ...` pelo executável instalado em `Program Files\RAMFlux`, com upload de artefatos
+- **`.gitignore`** — whitelist de `.github/**` e `tests/**` (além de `Docs/**` e `LICENSE`) para versionar workflows e testes
+
 ## [2.54.0] - 2026-12-27
 
 ### Lote 1 — CLI, QoS persistente, single-instance e `aiHeuristics`

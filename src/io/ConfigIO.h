@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include <QString>
+#include <QVariant>
 namespace RAMFlux::IO {
 
 struct ExportData {

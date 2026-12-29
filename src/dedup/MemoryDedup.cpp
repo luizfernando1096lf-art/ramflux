@@ -8,7 +8,6 @@
 #include "core/Logger.h"
 #include <windows.h>
 #include <algorithm>
-#include <unordered_set>
 #include <cstring>
 namespace RAMFlux::Dedup {
 using Core::Logger;
@@ -32,6 +31,8 @@ bool MemoryDedup::checkZeroPage(const uint8_t* data) {
 }
 DedupReport MemoryDedup::scan(const Telemetry::MemorySnapshot& snap) {
     DedupReport r;
+    r.detectionOnly = !REAL_COW_DEDUP_IMPLEMENTED;
+    r.pagesShared = REAL_COW_DEDUP_IMPLEMENTED;
     if(!m_enabled) return r;
     auto now = std::chrono::steady_clock::now();
     {
@@ -129,11 +130,8 @@ DedupReport MemoryDedup::scan(const Telemetry::MemorySnapshot& snap) {
     }
     for(auto& [hash, group] : groupMap) {
         if(group.pages.size() >= 2) {
-            std::unordered_set<uint32_t> uniquePids;
-            for(const auto& p : group.pages)
-                uniquePids.insert(p.pid);
-            uint64_t savings = static_cast<uint64_t>(
-                (group.pages.size() - uniquePids.size()) * PAGE_SIZE);
+            // Potential upper bound: sharing k identical pages as one saves k-1 pages.
+            uint64_t savings = groupPotentialSavingsBytes(group.pages.size());
             group.estimatedSavingsBytes = savings;
             r.totalEstimatedSavingsBytes += savings;
             r.candidates.push_back(std::move(group));
@@ -141,19 +139,23 @@ DedupReport MemoryDedup::scan(const Telemetry::MemorySnapshot& snap) {
         }
     }
     for(auto& stat : r.processStats) {
-        uint64_t crossSavings = 0;
-        for(const auto& cand : r.candidates) {
-            bool hasThisPid = false;
-            for(const auto& p : cand.pages) {
-                if(p.pid == stat.pid) { hasThisPid = true; break; }
-            }
-            if(hasThisPid) {
-                stat.duplicatePages++;
-                crossSavings += PAGE_SIZE;
+        stat.duplicatePages = 0;
+        stat.estimatedSavingsBytes = stat.zeroPages * PAGE_SIZE;
+        r.totalZeroPagePotentialBytes += stat.zeroPages * PAGE_SIZE;
+    }
+    // Attribute each duplicate page beyond the first copy in a group to its
+    // process, so sum(per-process duplicates) == totalEstimatedSavingsBytes.
+    for(const auto& cand : r.candidates) {
+        for(size_t i = 1; i < cand.pages.size(); ++i) {
+            const uint32_t pid = cand.pages[i].pid;
+            for(auto& stat : r.processStats) {
+                if(stat.pid == pid) {
+                    stat.duplicatePages++;
+                    stat.estimatedSavingsBytes += PAGE_SIZE;
+                    break;
+                }
             }
         }
-        stat.estimatedSavingsBytes = stat.zeroPages * PAGE_SIZE +
-            crossSavings;
     }
     r.scanned = true;
     r.lastScan = now;
@@ -161,7 +163,7 @@ DedupReport MemoryDedup::scan(const Telemetry::MemorySnapshot& snap) {
         + std::to_string(candidates.size()) + " processes, "
         + std::to_string(totalHashed) + " pages, "
         + std::to_string(r.totalCandidates) + " duplicate groups, "
-        + "potential savings "
+        + "identical-page potential estimate (detection-only, nothing reclaimed) "
         + std::to_string(r.totalEstimatedSavingsBytes / (1024 * 1024))
         + "MB");
     {
@@ -174,14 +176,15 @@ bool MemoryDedup::tryOfferDuplicates(const DedupReport& report, const Telemetry:
     if(!m_offerEnabled.load() || !m_enabled.load()) return false;
     if(snap.pressureScore < 75) return false;
     if(report.totalEstimatedSavingsBytes < 5ULL * 1024 * 1024) return false;
-    // Prototype: report savings and, for high pressure, trim cold pages as proxy for dedup
-    // True cross-process COW would require kernel driver (KSM-like). This prototype logs
-    // and offers zero-page reclaim as safe user-mode approximation.
+    // Detection-only prototype: this never shares or reclaims pages. Real
+    // cross-process COW page combining is not implemented (see
+    // REAL_COW_DEDUP_IMPLEMENTED / v3.0 roadmap); callers must not report
+    // these estimates as recovered memory.
     int groups = static_cast<int>(report.candidates.size());
-    Logger::instance().info(std::string("[MemoryDedup] Dedup opportunity: ")
+    Logger::instance().info(std::string("[MemoryDedup] Identical-page opportunity (detection-only, no pages shared): ")
         + std::to_string(groups) + " groups, "
-        + std::to_string(report.totalEstimatedSavingsBytes / (1024*1024)) + " MB potential, pressure "
-        + std::to_string(snap.pressureScore) + " — use intelligentStandbyClean for reclaim");
+        + std::to_string(report.totalEstimatedSavingsBytes / (1024*1024)) + " MB potential estimate, pressure "
+        + std::to_string(snap.pressureScore) + " — no reclaim performed");
     return true;
 }
 DedupReport MemoryDedup::lastReport() const {
