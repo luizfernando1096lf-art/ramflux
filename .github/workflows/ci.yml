@@ -56,8 +56,8 @@ jobs:
 
       - name: Setup WiX
         run: |
-          dotnet tool install --global wix --version 4.0.5
-          & "$env:USERPROFILE\.dotnet\tools\wix.exe" extension add -g WixToolset.UI.wixext/4.0.5
+          dotnet tool install --global wix --version 7.0.0
+          & "$env:USERPROFILE\.dotnet\tools\wix.exe" extension add -g WixToolset.UI.wixext/7.0.0
 
       - name: Build MSI
         shell: pwsh
