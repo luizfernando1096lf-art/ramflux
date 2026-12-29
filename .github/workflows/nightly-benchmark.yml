@@ -63,7 +63,7 @@ jobs:
       - name: Build MSI
         shell: pwsh
         run: |
-          & "$env:USERPROFILE\.dotnet\tools\wix.exe" build installer.wxs -o RAMFlux-nightly.msi -ext WixToolset.UI.wixext
+          & "$env:USERPROFILE\.dotnet\tools\wix.exe" build installer.wxs -arch x64 -o RAMFlux-nightly.msi -ext WixToolset.UI.wixext
           if (!(Test-Path "RAMFlux-nightly.msi")) { throw "MSI not built" }
           Get-Item "RAMFlux-nightly.msi" | Format-List Length,Name
 
