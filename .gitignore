@@ -1,12 +1,23 @@
-*
-!.gitignore
-!README.md
-!CHANGELOG.md
-!SECURITY.md
-!LICENSE
-!Docs/
-!Docs/**
-!.github/
-!.github/**
-!tests/
-!tests/**
+# Build outputs
+/build/
+/build2/
+/installer/*.msi
+/installer/*.wixpdb
+/*.msi
+/*.wixpdb
+/*.zip
+
+# Logs and local scratch
+*.log
+/InstallationLog.txt
+/release_notes.md
+
+# Local tooling / stale scratch
+/.wix/
+/.vs/
+/.vscode/
+/main.cpp
+/test/
+/release/
+/assets/
+/translations/
