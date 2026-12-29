@@ -49,6 +49,7 @@ jobs:
           mkdir -p build2/deploy
           cp build2/RAMFlux.exe build2/RAMFluxHelper.exe build2/deploy/
           windeployqt6.exe build2/deploy/RAMFlux.exe --release
+          cp "${MINGW_PREFIX}/bin/libgcc_s_seh-1.dll" "${MINGW_PREFIX}/bin/libstdc++-6.dll" "${MINGW_PREFIX}/bin/libwinpthread-1.dll" build2/deploy/
           ls -lh build2/deploy/*.dll
           test -f build2/deploy/libbrotlidec.dll || (echo "libbrotlidec.dll missing!" && exit 1)
           test -f build2/deploy/Qt6Core.dll || (echo "Qt6Core.dll missing!" && exit 1)
