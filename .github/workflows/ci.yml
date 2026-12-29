@@ -77,7 +77,6 @@ jobs:
         shell: pwsh
         run: |
           # MSI must contain brotli
-          & "$env:USERPROFILE\.dotnet\tools\wix.exe" build --help | Out-Null
           if ((Get-Item "RAMFlux-${{ github.sha }}.msi").Length -lt 10MB) { throw "MSI too small, missing DLLs?" }
           Write-Host "CI passed: MSI contains dependencies"
 
