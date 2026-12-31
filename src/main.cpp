@@ -28,6 +28,7 @@
 #pragma comment(lib, "psapi.lib")
 #endif
 #include "core/Logger.h"
+#include "core/TransactionJournal.h"
 #include "ntapi/FluxNTAPI.h"
 #include "core/FluxCore.h"
 #include "telemetry/FluxTelemetry.h"
@@ -630,6 +631,8 @@ int main(int argc, char* argv[]) {
         for(const auto& lp : learnedProfiles) {
             learnedNames.append(QString::fromStdString(lp.exeName));
         }
+        const int pendingTransactions = static_cast<int>(
+            RAMFlux::Core::TransactionJournal::load().size());
         if(opt.jsonReport) {
             QJsonObject out;
             out["version"] = RAMFlux::Constants::APP_VERSION;
@@ -650,6 +653,7 @@ int main(int argc, char* argv[]) {
             out["qosEnabled"] = qosEnabled;
             out["learnedProfiles"] = static_cast<int>(learnedProfiles.size());
             out["learnedProfileNames"] = learnedNames;
+            out["pendingTransactions"] = pendingTransactions;
             out["language"] = RAMFlux::I18n::TranslationManager::instance().currentLanguage();
             printJson(out);
         } else {
@@ -663,8 +667,8 @@ int main(int argc, char* argv[]) {
             fprintf(stdout, "Auto-Optimize: %s | AI heuristics: %s | Rules: %d | QoS: %d rules (%s)\n",
                 autoOptimize ? "on" : "off", heuristicsEnabled ? "on" : "off",
                 ruleCount, qosRuleCount, qosEnabled ? "enabled" : "disabled");
-            fprintf(stdout, "Learned profiles: %llu | Language: %s\n",
-                static_cast<unsigned long long>(learnedProfiles.size()),
+            fprintf(stdout, "Learned profiles: %llu | Transaction journal entries: %d | Language: %s\n",
+                static_cast<unsigned long long>(learnedProfiles.size()), pendingTransactions,
                 RAMFlux::I18n::TranslationManager::instance().currentLanguage().toUtf8().constData());
             fflush(stdout);
         }

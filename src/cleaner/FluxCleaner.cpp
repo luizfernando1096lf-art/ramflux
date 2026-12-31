@@ -8,6 +8,8 @@
 #include "helper/HelperClient.h"
 #include "process/ProcessCache.h"
 #include "standby/StandbyPriorityPolicy.h"
+#include "cleaner/ColdPagePolicy.h"
+#include "shared/ProcessUtils.h"
 #include <windows.h>
 #include <algorithm>
 #include <cstdint>
@@ -220,19 +222,30 @@ bool FluxCleaner::trimColdPages() {
     bool anyTrimmed = false;
     uint64_t totalColdBefore = 0;
     uint32_t selfPid = GetCurrentProcessId();
+    const auto now = std::chrono::steady_clock::now();
     for(const auto& e : entries) {
-        if(e.pid == selfPid || e.pid <= 4) continue;
-        if(e.workingSet < 100ULL * 1024 * 1024) continue;
-        if(e.totalSnapshotPages == 0 || e.coldPageBytes == 0) continue;
-        double coldRatio = static_cast<double>(e.coldPageBytes) / e.workingSet;
-        if(coldRatio < 0.3) continue;
-        if(e.lastWsChangeTime.time_since_epoch().count() <= 0) continue; // unknown age
-        auto now = std::chrono::steady_clock::now();
-        auto elapsed = std::chrono::duration<double>(now - e.lastWsChangeTime).count();
-        if(elapsed < Constants::WS_AGE_IDLE_SECONDS) continue;
-        if(NtApi::trimProcessWorkingSet(e.pid)) {
+        if(e.pid <= 4) continue;
+        const bool hasKnownAge = e.lastWsChangeTime.time_since_epoch().count() > 0;
+        const double idleSeconds = hasKnownAge
+            ? std::chrono::duration<double>(now - e.lastWsChangeTime).count() : 0.0;
+        ColdPageInput in;
+        in.workingSet = e.workingSet;
+        in.coldPageBytes = e.coldPageBytes;
+        in.totalSnapshotPages = e.totalSnapshotPages;
+        in.idleSeconds = idleSeconds;
+        in.hasKnownAge = hasKnownAge;
+        in.isSelf = (e.pid == selfPid);
+        in.isCritical = ProcessUtils::isKnownCriticalProcess(e.name);
+        const auto decision = evaluateColdPage(in, Constants::WS_AGE_IDLE_SECONDS);
+        if(!decision.eligible) continue;
+        // Memory priority VERY_LOW + trim (cross-process): OfferVirtualMemory has
+        // no process handle and is self-process only, so it is not applicable here.
+        if(NtApi::trimColdProcess(e.pid)) {
             anyTrimmed = true;
             totalColdBefore += e.coldPageBytes;
+            Logger::instance().info(std::string("[FluxCleaner] Cold process trimmed to low-priority standby: ")
+                + std::to_string(e.coldPageBytes / (1024*1024)) + "MB cold ("
+                + std::to_string(static_cast<int>(decision.coldRatio * 100.0)) + "%)");
         }
     }
     if(anyTrimmed) {

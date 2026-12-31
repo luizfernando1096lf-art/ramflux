@@ -69,6 +69,8 @@ void TestCliSettings::testInternalConfigKey() {
     QVERIFY(isInternalConfigKey("ProcessRules/123"));
     QVERIFY(isInternalConfigKey("qosRules"));
     QVERIFY(isInternalConfigKey("qosEnabled"));
+    QVERIFY(isInternalConfigKey("transactionJournal"));
+    QVERIFY(isInternalConfigKey("transactionjournal"));
     QVERIFY(!isInternalConfigKey("autoOptimize"));
     QVERIFY(!isInternalConfigKey("qosSomethingElse"));
 }

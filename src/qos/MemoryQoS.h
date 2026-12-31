@@ -35,6 +35,7 @@ struct QosSavedState {
     bool ioPrioritySaved{false};
     bool firewallApplied{false};
     bool efficiencyApplied{false};
+    bool originalEfficiency{false};
     std::wstring processName;
 };
 struct QoSEnforcement {

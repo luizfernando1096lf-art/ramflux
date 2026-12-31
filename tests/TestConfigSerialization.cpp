@@ -14,9 +14,12 @@ void TestConfigSerialization::testKeyFilters() {
     QVERIFY(isInternalSettingKey("ProcessRules/x"));
     QVERIFY(isInternalSettingKey("qosRules"));
     QVERIFY(isInternalSettingKey("QoSEnabled"));
+    QVERIFY(isInternalSettingKey("transactionJournal"));
     QVERIFY(!isInternalSettingKey("autoOptimize"));
 
     QVERIFY(isImportBlockedSettingKey("..\\evil"));
+    QVERIFY(isImportBlockedSettingKey("transactionJournal"));
+    QVERIFY(isImportBlockedSettingKey("TransactionJournal/state"));
     QVERIFY(isImportBlockedSettingKey("Settings/.."));
     QVERIFY(isImportBlockedSettingKey("ProcessRules/x"));
     QVERIFY(isImportBlockedSettingKey("processrules"));

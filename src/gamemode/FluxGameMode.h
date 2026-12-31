@@ -105,6 +105,7 @@ private:
     bool m_gameStateSaved{false};
     bool m_gamePageSaved{false};
     bool m_gameIoSaved{false};
+    DWORD m_savedGamePid{0};
     std::wstring m_savedGameName;
     static constexpr size_t MAX_VRAM_SAMPLES{30};
     static constexpr double VRAM_WARNING_THRESHOLD{85.0};

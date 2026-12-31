@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.57.0] - 2026-12-31
+
+### Lote 4 - Robustez transacional, testes de caos/Fuzz e páginas frias honestas
+
+- **Journal transacional + recuperação de crash** - novo `src/core/TransactionJournal.h/.cpp`: entradas JSON persistidas em `QSettings` (`transactionJournal`) com sanitização estrita (kinds `process`/`fileCache`/`coreParking`, PID > 4, prioridades válidas, pelo menos um campo salvo, limite de 512 entradas) e remoção da chave quando vazio. `FluxGameMode` e `FluxMiningMode` gravam o estado original (write-ahead) antes de modificar page/CPU/IO priority, afinidade, file cache e core parking; `initialize()` recupera pendências com `verifyProcessName` (PID reutilizado é descartado sem tocar no novo processo; processo vivo inacessível permanece para retry); `shutdown()` restaura sempre que houve apply parcial (`m_optimizationsApplied` marcado no início), e entradas só são removidas após restore bem-sucedido. `FluxGameMode` agora guarda `m_savedGamePid` para restaurar o PID correto do jogo
+- **Robustez da reversão QoS** - `MemoryQoS::revertQosState` verifica o retorno de cada chamada (firewall/page/IO/EcoQoS) e mantém os campos ainda não revertidos para retry em vez de descartar o estado salvo; `getProcessEfficiencyMode` lê o estado EcoQoS real para restaurar o valor original (antes forçava `false`); modo efficiency só é aplicado quando o estado atual é conhecido; `loadRules()`/`removeRule()` resetam o intervalo de enforcement
+- **Testes de caos/Fuzz** - `tests/TestTransactionJournal.cpp` cobre sanitização, roundtrip/remoção, JSON corrompido, escopos/retry, crash no meio de 5 applies, PID morto/vivo inacessível, file cache e exceção no handler; `tests/TestQosRollback.cpp` aplica/reverte QoS e executa 50 iterações de fuzz determinístico com falhas aleatórias injetadas, retry com falhas limpas e verificação de PID reutilizado contra processos filhos reais `ping.exe`; stubs controláveis em `tests/TestFakePlatform.h` + `tests/test_stubs.cpp`
+- **Páginas frias honestas** - novo `src/cleaner/ColdPagePolicy.h/.cpp` puro (WS >= 100 MB, cold ratio >= 30%, idade conhecida >= `WS_AGE_IDLE_SECONDS`, exclusão de self e processos críticos; razão clampada) usado por `FluxCleaner::trimColdPages()`; `NtApi::getProcessMemoryPriority`/`setProcessMemoryPriority`/`trimColdProcess` usam `Get/SetProcessInformation(ProcessMemoryPriority)`, baixam a prioridade para `MEMORY_PRIORITY_VERY_LOW` antes do trim e restauram a original depois. `OfferVirtualMemory` entre processos não é viável (a API não recebe handle e só atua no próprio processo, exigindo `ReclaimVirtualMemory`), limitação documentada no código/roadmap
+- **Chaves internas e CLI** - `transactionJournal` é bloqueada em `CliSettings::isInternalConfigKey` e `ConfigSerialization` (tratada como chave interna e bloqueada no import); `--status [--json]` expõe `pendingTransactions`; `TestColdPagePolicy` cobre limites, exclusões e clamp
+- **Testes** - novos `TestTransactionJournal`, `TestColdPagePolicy` e `TestQosRollback` registrados em `RAMFluxTests`/CTest
+
 ## [2.56.0] - 2026-12-31
 
 ### Lote 3 - Perfis auto-aprendidos, i18n, SDK de plugins e standby por prioridade 0-7

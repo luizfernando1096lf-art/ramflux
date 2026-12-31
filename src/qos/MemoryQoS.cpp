@@ -60,7 +60,8 @@ static bool isCriticalQosProcess(const std::wstring& name) {
 }
 
 MemoryQoS::MemoryQoS() {
-    m_lastEnforce = std::chrono::steady_clock::now();
+    // Allow the first enforce() to run immediately after construction.
+    m_lastEnforce = std::chrono::steady_clock::time_point{};
 }
 bool MemoryQoS::matchPattern(const std::wstring& name,
     const std::wstring& pattern) const
@@ -120,9 +121,15 @@ void MemoryQoS::applyRule(uint32_t pid, const std::wstring& name,
         auto& saved = m_qosApplied[pid];
         if(saved.processName.empty()) saved.processName = name;
         if(!saved.efficiencyApplied) {
-            if(NtApi::setProcessEfficiencyMode(pid, true)) {
-                saved.efficiencyApplied = true;
-                enforcement.actionsTaken++;
+            // Only apply when the current state is known, so revert restores the
+            // real original state instead of unconditionally disabling it.
+            const int currentEco = NtApi::getProcessEfficiencyMode(pid);
+            if(currentEco >= 0 && currentEco != 1) {
+                saved.originalEfficiency = (currentEco != 0);
+                if(NtApi::setProcessEfficiencyMode(pid, true)) {
+                    saved.efficiencyApplied = true;
+                    enforcement.actionsTaken++;
+                }
             }
         }
     }
@@ -231,22 +238,44 @@ bool MemoryQoS::revertQosState(uint32_t pid, QosSavedState& st) {
             return false;
         }
         // Process is gone: release the firewall job entry (safe: closes without kill flag).
-        if(st.firewallApplied) NtApi::releaseProcessMemoryLimit(pid);
+        if(st.firewallApplied) {
+            if(!NtApi::releaseProcessMemoryLimit(pid)) return false; // retry later
+            st.firewallApplied = false;
+        }
         return true;
     }
     if(!st.processName.empty() && !ProcessUtils::verifyProcessName(h, st.processName)) {
         CloseHandle(h);
         // PID was reused by a different process: don't touch it, just drop old firewall entry.
-        if(st.firewallApplied) NtApi::releaseProcessMemoryLimit(pid);
+        if(st.firewallApplied) {
+            if(!NtApi::releaseProcessMemoryLimit(pid)) return false; // retry later
+            st.firewallApplied = false;
+        }
         return true;
     }
-    // Release the job object safely before restoring anything else.
-    if(st.firewallApplied) NtApi::releaseProcessMemoryLimit(pid);
-    if(st.pagePrioritySaved) NtApi::setProcessPagePriority(pid, st.originalPagePriority);
-    if(st.ioPrioritySaved) NtApi::setProcessIoPriority(pid, static_cast<uint32_t>(st.originalIoPriority));
-    if(st.efficiencyApplied) NtApi::setProcessEfficiencyMode(pid, false);
+    // Release the job object safely before restoring anything else. If any call
+    // fails, keep the remaining saved fields so a later enforce/revert retries
+    // instead of leaking modified state forever.
+    bool ok = true;
+    if(st.firewallApplied) {
+        if(NtApi::releaseProcessMemoryLimit(pid)) st.firewallApplied = false;
+        else ok = false;
+    }
+    if(st.pagePrioritySaved) {
+        if(NtApi::setProcessPagePriority(pid, st.originalPagePriority)) st.pagePrioritySaved = false;
+        else ok = false;
+    }
+    if(st.ioPrioritySaved) {
+        if(NtApi::setProcessIoPriority(pid, static_cast<uint32_t>(st.originalIoPriority)))
+            st.ioPrioritySaved = false;
+        else ok = false;
+    }
+    if(st.efficiencyApplied) {
+        if(NtApi::setProcessEfficiencyMode(pid, st.originalEfficiency)) st.efficiencyApplied = false;
+        else ok = false;
+    }
     CloseHandle(h);
-    return true;
+    return ok;
 }
 void MemoryQoS::revertAllQos() {
     for(auto it = m_qosApplied.begin(); it != m_qosApplied.end(); ) {
@@ -281,6 +310,7 @@ void MemoryQoS::loadRules() {
     revertAllQos();
     m_rules.clear();
     m_lastEnforcement = {};
+    m_lastEnforce = std::chrono::steady_clock::time_point{};
     for(const auto& v : arr) {
         if(static_cast<int>(m_rules.size()) >= MAX_RULES) break;
         if(!v.isObject()) continue;

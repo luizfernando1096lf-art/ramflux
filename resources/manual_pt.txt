@@ -1,7 +1,7 @@
 ==============================
         RAMFlux - Manual do Usuário
 ==============================
-Versão 2.56.0
+Versão 2.57.0
 
 ÍNDICE
 1. Introdução
@@ -857,6 +857,12 @@ Versão 2.44.2:
 - Regras de processo com escopo por carga de trabalho
   (Workload Condition): a regra só aplica quando a carga ativa
   (Game, Mining, Heavy, Office) corresponde à configurada
+
+Versão 2.57.0 - Lote 4 de Evoluções (robustez transacional, testes de caos/Fuzz, páginas frias honestas):
+- Journal transacional e recuperação de crash: TransactionJournal grava o estado original (write-ahead) em QSettings ("transactionJournal") antes de GameMode/MiningMode alterarem page/CPU/IO priority, afinidade, file cache ou core parking; na inicialização pendências são recuperadas com verifyProcessName (PID reutilizado é ignorado) e no shutdown o estado é restaurado mesmo após apply parcial; chave tratada como interna em CLI/export/import e --status informa pendingTransactions
+- Reversão QoS com retry: MemoryQoS verifica o retorno de cada restore (firewall/page/IO/EcoQoS) e mantém pendências para nova tentativa; o estado original de EcoQoS é lido e restaurado corretamente
+- Testes de caos/Fuzz: TestTransactionJournal simula crash no meio do apply, JSON corrompido, PID morto/vivo inacessível/reutilizado e exceção; TestQosRollback executa fuzz determinístico da reversão (page/IO/efficiency/firewall) com falhas injetadas contra ping.exe real; TestColdPagePolicy valida limites e exclusões
+- Páginas frias honestas: ColdPagePolicy (WS >= 100 MB, cold ratio >= 30%, ociosidade >= 60s, sem self/críticos) e trimColdProcess usam prioridade de memória MEMORY_PRIORITY_VERY_LOW antes do trim, restaurando a original; OfferVirtualMemory entre processos não é viável (não recebe handle e só atua no próprio processo), limitação documentada
 
 Versão 2.56.0 - Lote 3 de Evoluções (perfis auto-aprendidos, i18n, SDK de plugins, standby por prioridade):
 - Perfis auto-aprendidos por executável: após 3 execuções com working set médio > 1 GB e pico > 2 GB, cria automaticamente regra PAGE_PRIORITY_LOW persistente para processos em segundo plano; processos críticos do sistema e o próprio RAMFlux são ignorados

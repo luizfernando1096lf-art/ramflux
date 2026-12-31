@@ -13,6 +13,9 @@
 #include "TestTranslationManager.h"
 #include "TestStandbyPolicy.h"
 #include "TestPluginContract.h"
+#include "TestTransactionJournal.h"
+#include "TestColdPagePolicy.h"
+#include "TestQosRollback.h"
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -61,6 +64,18 @@ int main(int argc, char** argv) {
     }
     {
         TestPluginContract tc;
+        status |= QTest::qExec(&tc, argc, argv);
+    }
+    {
+        TestTransactionJournal tc;
+        status |= QTest::qExec(&tc, argc, argv);
+    }
+    {
+        TestColdPagePolicy tc;
+        status |= QTest::qExec(&tc, argc, argv);
+    }
+    {
+        TestQosRollback tc;
         status |= QTest::qExec(&tc, argc, argv);
     }
     return status;

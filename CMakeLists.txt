@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(RAMFlux VERSION 2.56.0 LANGUAGES CXX)
+project(RAMFlux VERSION 2.57.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,6 +15,7 @@ set(CORE_SOURCES
     src/core/FluxCore.cpp
     src/core/Logger.cpp
     src/core/ModuleManager.cpp
+    src/core/TransactionJournal.cpp
     src/shared/CliSettings.cpp
 )
 
@@ -29,6 +30,7 @@ set(NTAPI_SOURCES
 
 set(CLEANER_SOURCES
     src/cleaner/FluxCleaner.cpp
+    src/cleaner/ColdPagePolicy.cpp
     src/helper/HelperClient.cpp
 )
 
@@ -198,11 +200,13 @@ add_executable(RAMFlux
     src/core/IModule.h
     src/core/Logger.h
     src/core/ModuleManager.h
+    src/core/TransactionJournal.h
     src/telemetry/FluxTelemetry.h
     src/telemetry/MemoryCollector.h
     src/telemetry/MemorySnapshot.h
     src/ntapi/FluxNTAPI.h
     src/cleaner/FluxCleaner.h
+    src/cleaner/ColdPagePolicy.h
     src/optimizer/FluxOptimizer.h
     src/scheduler/FluxScheduler.h
     src/scheduler/CpuLimiter.h
@@ -325,12 +329,21 @@ if(BUILD_TESTING)
         tests/TestStandbyPolicy.cpp
         tests/TestPluginContract.h
         tests/TestPluginContract.cpp
+        tests/TestFakePlatform.h
+        tests/TestTransactionJournal.h
+        tests/TestTransactionJournal.cpp
+        tests/TestColdPagePolicy.h
+        tests/TestColdPagePolicy.cpp
+        tests/TestQosRollback.h
+        tests/TestQosRollback.cpp
         translations/translations.qrc
         src/benchmark/BenchmarkAnalyzer.cpp
         src/shared/CliSettings.cpp
         src/io/ConfigSerialization.cpp
         src/qos/MemoryQoS.cpp
         src/core/Logger.cpp
+        src/core/TransactionJournal.cpp
+        src/cleaner/ColdPagePolicy.cpp
         src/profiles/AutoProfileLearner.cpp
         src/i18n/TranslationManager.cpp
         src/standby/StandbyPriorityPolicy.cpp

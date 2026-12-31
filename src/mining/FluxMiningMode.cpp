@@ -2,6 +2,7 @@
 #include "core/EventBus.h"
 #include "core/FluxCore.h"
 #include "core/ModuleManager.h"
+#include "core/TransactionJournal.h"
 #include "shared/Constants.h"
 #include "core/Logger.h"
 #include "process/ProcessCache.h"
@@ -21,6 +22,13 @@ FluxMiningMode::FluxMiningMode() = default;
 FluxMiningMode::~FluxMiningMode() { shutdown(); }
 bool FluxMiningMode::initialize() {
     Logger::instance().info("[FluxMiningMode] Initializing...");
+    const auto recovered = Core::recoverPendingTransactions(L"miningmode");
+    if(recovered.total() > 0) {
+        Logger::instance().info(std::string("[FluxMiningMode] Journal recovery: ")
+            + std::to_string(recovered.restored) + " restored, "
+            + std::to_string(recovered.skipped) + " skipped, "
+            + std::to_string(recovered.kept) + " kept");
+    }
     m_running = true;
     m_thread = std::thread(&FluxMiningMode::detectionLoop, this);
     Logger::instance().info("[FluxMiningMode] Detection thread started");
@@ -29,7 +37,7 @@ bool FluxMiningMode::initialize() {
 void FluxMiningMode::shutdown() {
     if (m_running.exchange(false)) {
         if (m_thread.joinable()) { m_thread.join(); }
-        if (m_miningDetected.load()) { restoreNormalOptimizations(); }
+        restoreNormalOptimizations();
         Logger::instance().info("[FluxMiningMode] Shutdown complete");
     }
 }
@@ -87,6 +95,7 @@ int FluxMiningMode::getMinerCount() {
 }
 void FluxMiningMode::applyMiningOptimizations(DWORD minerPid) {
     bool firstApply = !m_optimizationsApplied.load();
+    m_optimizationsApplied = true; // partial apply must still be restorable
     Logger::instance().info(std::string("[FluxMiningMode] Applying mining optimizations for PID ")
         + std::to_string(minerPid) + (firstApply ? "" : " (re-apply)"));
     if (firstApply) {
@@ -101,10 +110,23 @@ void FluxMiningMode::applyMiningOptimizations(DWORD minerPid) {
                 m_originalFileCacheMax = origMax;
                 uint64_t newMax = std::min(origMax, Constants::FC_MINING_CACHE_LIMIT_BYTES);
                 if(newMax < origMax || origMax == 0) {
-                    if(NtApi::setSystemFileCacheSize(Constants::FC_MIN_CACHE_BYTES, Constants::FC_MINING_CACHE_LIMIT_BYTES)) {
-                        m_fileCacheTunedForMining = true;
-                        Logger::instance().info(std::string("[FluxMiningMode] File cache reduced to ")
-                            + std::to_string(Constants::FC_MINING_CACHE_LIMIT_BYTES / (1024*1024)) + "MB for mining");
+                    const bool journaled = origMax > 0 && Core::TransactionJournal::append([&]() {
+                        Core::JournalEntry fe;
+                        fe.id = L"miningmode:filecache";
+                        fe.kind = L"fileCache";
+                        fe.scope = L"miningmode";
+                        fe.fileCacheMin = origMin;
+                        fe.fileCacheMax = origMax;
+                        return fe;
+                    }());
+                    if(origMax == 0 || journaled) {
+                        if(NtApi::setSystemFileCacheSize(Constants::FC_MIN_CACHE_BYTES, Constants::FC_MINING_CACHE_LIMIT_BYTES)) {
+                            m_fileCacheTunedForMining = true;
+                            Logger::instance().info(std::string("[FluxMiningMode] File cache reduced to ")
+                                + std::to_string(Constants::FC_MINING_CACHE_LIMIT_BYTES / (1024*1024)) + "MB for mining");
+                        } else if(journaled) {
+                            Core::TransactionJournal::remove(L"miningmode:filecache");
+                        }
                     }
                 }
             }
@@ -112,24 +134,39 @@ void FluxMiningMode::applyMiningOptimizations(DWORD minerPid) {
         Logger::instance().info("[FluxMiningMode] Timer resolution set to 1ms for mining consistency");
         if (!m_coreParkingApplied) {
             m_originalCoreParkingPercent = NtApi::getCoreParkingMinCores();
-            if (NtApi::setCoreParkingMinCores(100)) {
+            Core::JournalEntry cp;
+            cp.id = L"miningmode:coreparking";
+            cp.kind = L"coreParking";
+            cp.scope = L"miningmode";
+            cp.coreParkingMin = m_originalCoreParkingPercent;
+            const bool journaled = Core::TransactionJournal::append(cp);
+            if (journaled && NtApi::setCoreParkingMinCores(100)) {
                 m_coreParkingApplied = true;
                 Logger::instance().info("[FluxMiningMode] Core parking disabled for mining performance");
+            } else if(journaled) {
+                Core::TransactionJournal::remove(cp.id);
             }
         }
     }
     HANDLE minerHandle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_INFORMATION | PROCESS_VM_READ, FALSE, minerPid);
     if (minerHandle) {
         if(m_minerStateSaved && m_savedMinerPid != minerPid) {
+            const std::wstring oldId = L"miningmode:pid:" + std::to_wstring(m_savedMinerPid);
             HANDLE hOld = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_INFORMATION, FALSE, m_savedMinerPid);
             if(hOld) {
                 if(m_savedMinerName.empty() || ProcessUtils::verifyProcessName(hOld, m_savedMinerName)) {
-                    if(m_minerProcessPrioritySaved) SetPriorityClass(hOld, m_origMinerCpuPriority);
-                    if(m_minerPagePrioritySaved) NtApi::setProcessPagePriority(m_savedMinerPid, m_origMinerPagePriority);
-                    if(m_minerIoPrioritySaved) NtApi::setProcessIoPriority(m_savedMinerPid, m_origMinerIoPriority);
-                    if(m_minerAffinitySaved) SetProcessAffinityMask(hOld, m_origMinerAffinity);
+                    bool ok = true;
+                    if(m_minerProcessPrioritySaved && SetPriorityClass(hOld, m_origMinerCpuPriority) == 0) ok = false;
+                    if(m_minerPagePrioritySaved && !NtApi::setProcessPagePriority(m_savedMinerPid, m_origMinerPagePriority)) ok = false;
+                    if(m_minerIoPrioritySaved && !NtApi::setProcessIoPriority(m_savedMinerPid, m_origMinerIoPriority)) ok = false;
+                    if(m_minerAffinitySaved && SetProcessAffinityMask(hOld, m_origMinerAffinity) == 0) ok = false;
+                    if(ok) Core::TransactionJournal::remove(oldId);
+                } else {
+                    Core::TransactionJournal::remove(oldId); // PID reused
                 }
                 CloseHandle(hOld);
+            } else if(!NtApi::isProcessRunning(m_savedMinerPid)) {
+                Core::TransactionJournal::remove(oldId);
             }
             m_minerStateSaved = false;
         }
@@ -157,19 +194,45 @@ void FluxMiningMode::applyMiningOptimizations(DWORD minerPid) {
             if(m_savedMinerName.empty()) m_savedMinerName = getProcessName(minerPid);
             m_savedMinerPid = minerPid;
             m_minerStateSaved = true;
+            Core::JournalEntry je;
+            je.id = L"miningmode:pid:" + std::to_wstring(minerPid);
+            je.kind = L"process";
+            je.scope = L"miningmode";
+            je.pid = minerPid;
+            je.processName = m_savedMinerName;
+            je.originalPagePriority = static_cast<int>(m_origMinerPagePriority);
+            je.pagePrioritySaved = m_minerPagePrioritySaved;
+            je.originalProcessPriority = m_origMinerCpuPriority;
+            je.processPrioritySaved = m_minerProcessPrioritySaved;
+            je.originalIoPriority = static_cast<int>(m_origMinerIoPriority);
+            je.ioPrioritySaved = m_minerIoPrioritySaved;
+            je.originalAffinity = static_cast<uint64_t>(m_origMinerAffinity);
+            je.affinitySaved = m_minerAffinitySaved;
+            if(!Core::TransactionJournal::append(je)) {
+                Logger::instance().warn("[FluxMiningMode] Failed to journal miner state; skipping miner changes");
+                m_minerStateSaved = false;
+                m_minerProcessPrioritySaved = false;
+                m_minerPagePrioritySaved = false;
+                m_minerIoPrioritySaved = false;
+                m_minerAffinitySaved = false;
+                CloseHandle(minerHandle);
+                minerHandle = nullptr;
+            }
         }
-        if(m_minerPagePrioritySaved) NtApi::setProcessPagePriority(minerHandle, Constants::MM_MINER_PAGE_PRIORITY);
-        if(m_minerProcessPrioritySaved) SetPriorityClass(minerHandle, static_cast<DWORD>(Constants::MM_MINER_CPU_PRIORITY));
-        if(m_minerIoPrioritySaved) NtApi::setProcessIoPriority(minerHandle, static_cast<uint32_t>(Constants::MM_MINER_IO_PRIORITY));
-        if (firstApply) {
-            uint32_t cpuCount = NtApi::getSystemCpuCount();
-            uint64_t allCpus = (cpuCount >= 64) ? ~0ULL : (1ULL << cpuCount) - 1;
-            NtApi::setProcessAffinity(minerPid, allCpus);
-            Logger::instance().info(std::string("[FluxMiningMode] Miner CPU affinity set to ")
-                + std::to_string(cpuCount) + " cores");
+        if(minerHandle) {
+            if(m_minerPagePrioritySaved) NtApi::setProcessPagePriority(minerHandle, Constants::MM_MINER_PAGE_PRIORITY);
+            if(m_minerProcessPrioritySaved) SetPriorityClass(minerHandle, static_cast<DWORD>(Constants::MM_MINER_CPU_PRIORITY));
+            if(m_minerIoPrioritySaved) NtApi::setProcessIoPriority(minerHandle, static_cast<uint32_t>(Constants::MM_MINER_IO_PRIORITY));
+            if (firstApply) {
+                uint32_t cpuCount = NtApi::getSystemCpuCount();
+                uint64_t allCpus = (cpuCount >= 64) ? ~0ULL : (1ULL << cpuCount) - 1;
+                NtApi::setProcessAffinity(minerPid, allCpus);
+                Logger::instance().info(std::string("[FluxMiningMode] Miner CPU affinity set to ")
+                    + std::to_string(cpuCount) + " cores");
+            }
+            CloseHandle(minerHandle);
+            Logger::instance().info(std::string("[FluxMiningMode] Miner priority boosted (cpu=HIGH, io=HIGH, page=NORMAL)"));
         }
-        CloseHandle(minerHandle);
-        Logger::instance().info(std::string("[FluxMiningMode] Miner priority boosted (cpu=HIGH, io=HIGH, page=NORMAL)"));
     }
     auto entries = Process::ProcessCache::instance().processes();
     uint32_t selfPid = GetCurrentProcessId();
@@ -189,31 +252,64 @@ void FluxMiningMode::applyMiningOptimizations(DWORD minerPid) {
             if(origPage >= 0) {
                 state.originalPagePriority = origPage;
                 state.pagePrioritySaved = true;
-                if (e.workingSet >= static_cast<uint64_t>(Constants::MM_BG_PAGE_VERYLOW_THRESHOLD_BYTES)) {
-                    changed = NtApi::setProcessPagePriority(e.pid, Constants::PAGE_PRIORITY_VERY_LOW) || changed;
-                } else if (e.workingSet >= static_cast<uint64_t>(Constants::MM_BG_PAGE_LOW_THRESHOLD_BYTES)) {
-                    changed = NtApi::setProcessPagePriority(e.pid, Constants::PAGE_PRIORITY_LOW) || changed;
-                }
             }
             DWORD origClass = GetPriorityClass(hProc);
             if(origClass != 0) {
                 state.originalProcessPriority = origClass;
                 state.processPrioritySaved = true;
-                if (origClass == NORMAL_PRIORITY_CLASS
-                    || origClass == ABOVE_NORMAL_PRIORITY_CLASS
-                    || origClass == HIGH_PRIORITY_CLASS) {
-                    changed = SetPriorityClass(hProc, BELOW_NORMAL_PRIORITY_CLASS) || changed;
-                }
             }
             int origIo = NtApi::getProcessIoPriority(e.pid);
             if(origIo >= 0) {
                 state.originalIoPriority = static_cast<uint32_t>(origIo);
                 state.ioPrioritySaved = true;
-                changed = NtApi::setProcessIoPriority(e.pid, 0) || changed;
             }
-            if(changed) {
-                m_savedStates[e.pid] = state;
-                ++bgCount;
+            int targetPage = -1;
+            if(state.pagePrioritySaved) {
+                if(e.workingSet >= static_cast<uint64_t>(Constants::MM_BG_PAGE_VERYLOW_THRESHOLD_BYTES)) {
+                    targetPage = Constants::PAGE_PRIORITY_VERY_LOW;
+                } else if(e.workingSet >= static_cast<uint64_t>(Constants::MM_BG_PAGE_LOW_THRESHOLD_BYTES)) {
+                    targetPage = Constants::PAGE_PRIORITY_LOW;
+                }
+                if(targetPage == origPage) targetPage = -1;
+            }
+            const bool targetProc = state.processPrioritySaved &&
+                (origClass == NORMAL_PRIORITY_CLASS
+                 || origClass == ABOVE_NORMAL_PRIORITY_CLASS
+                 || origClass == HIGH_PRIORITY_CLASS);
+            const bool targetIo = state.ioPrioritySaved && origIo != 0;
+            if(targetPage >= 0 || targetProc || targetIo) {
+                Core::JournalEntry je;
+                je.id = L"miningmode:pid:" + std::to_wstring(e.pid);
+                je.kind = L"process";
+                je.scope = L"miningmode";
+                je.pid = e.pid;
+                je.processName = e.name;
+                je.originalPagePriority = state.originalPagePriority;
+                je.pagePrioritySaved = state.pagePrioritySaved;
+                je.originalProcessPriority = state.originalProcessPriority;
+                je.processPrioritySaved = state.processPrioritySaved;
+                je.originalIoPriority = static_cast<int>(state.originalIoPriority);
+                je.ioPrioritySaved = state.ioPrioritySaved;
+                if(Core::TransactionJournal::append(je)) {
+                    if(targetPage >= 0) {
+                        changed = NtApi::setProcessPagePriority(e.pid, targetPage) || changed;
+                    }
+                    if(targetProc) {
+                        changed = (SetPriorityClass(hProc, BELOW_NORMAL_PRIORITY_CLASS) != 0) || changed;
+                    }
+                    if(targetIo) {
+                        changed = NtApi::setProcessIoPriority(e.pid, 0) || changed;
+                    }
+                    if(changed) {
+                        m_savedStates[e.pid] = state;
+                        ++bgCount;
+                    } else {
+                        Core::TransactionJournal::remove(je.id);
+                    }
+                } else {
+                    Logger::instance().warn("[FluxMiningMode] Journal write failed; skipping PID "
+                        + std::to_string(e.pid));
+                }
             }
         } else {
             auto& state = itState->second;
@@ -249,31 +345,53 @@ void FluxMiningMode::restoreNormalOptimizations() {
     std::lock_guard<std::mutex> lock(m_optMutex);
     int restored = 0;
     for (const auto& [pid, state] : m_savedStates) {
+        const std::wstring journalId = L"miningmode:pid:" + std::to_wstring(pid);
         HANDLE hProc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_INFORMATION, FALSE, pid);
-        if (!hProc) continue;
-        if(!state.processName.empty() && !ProcessUtils::verifyProcessName(hProc, state.processName)) {
-            CloseHandle(hProc);
+        if (!hProc) {
+            if(!NtApi::isProcessRunning(pid)) Core::TransactionJournal::remove(journalId);
             continue;
         }
-        if(state.pagePrioritySaved) NtApi::setProcessPagePriority(pid, state.originalPagePriority);
-        if(state.processPrioritySaved) SetPriorityClass(hProc, state.originalProcessPriority);
-        if(state.ioPrioritySaved) NtApi::setProcessIoPriority(pid, static_cast<int>(state.originalIoPriority));
+        if(!state.processName.empty() && !ProcessUtils::verifyProcessName(hProc, state.processName)) {
+            CloseHandle(hProc);
+            Core::TransactionJournal::remove(journalId); // PID reused
+            continue;
+        }
+        bool ok = true;
+        if(state.pagePrioritySaved) {
+            if(!NtApi::setProcessPagePriority(pid, state.originalPagePriority)) ok = false;
+        }
+        if(state.processPrioritySaved) {
+            if(SetPriorityClass(hProc, state.originalProcessPriority) == 0) ok = false;
+        }
+        if(state.ioPrioritySaved) {
+            if(!NtApi::setProcessIoPriority(pid, static_cast<uint32_t>(state.originalIoPriority))) ok = false;
+        }
         CloseHandle(hProc);
-        ++restored;
+        if(ok) {
+            Core::TransactionJournal::remove(journalId);
+            ++restored;
+        }
     }
     m_savedStates.clear();
     m_optimizationsApplied = false;
     m_backgroundThrottleCount = 0;
     if(m_minerStateSaved && m_savedMinerPid != 0) {
+        const std::wstring journalId = L"miningmode:pid:" + std::to_wstring(m_savedMinerPid);
         HANDLE hM = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_INFORMATION, FALSE, m_savedMinerPid);
         if(hM) {
             if(m_savedMinerName.empty() || ProcessUtils::verifyProcessName(hM, m_savedMinerName)) {
-                if(m_minerProcessPrioritySaved) SetPriorityClass(hM, m_origMinerCpuPriority);
-                if(m_minerPagePrioritySaved) NtApi::setProcessPagePriority(m_savedMinerPid, m_origMinerPagePriority);
-                if(m_minerIoPrioritySaved) NtApi::setProcessIoPriority(m_savedMinerPid, static_cast<uint32_t>(m_origMinerIoPriority));
-                if(m_minerAffinitySaved) SetProcessAffinityMask(hM, m_origMinerAffinity);
+                bool ok = true;
+                if(m_minerProcessPrioritySaved && SetPriorityClass(hM, m_origMinerCpuPriority) == 0) ok = false;
+                if(m_minerPagePrioritySaved && !NtApi::setProcessPagePriority(m_savedMinerPid, m_origMinerPagePriority)) ok = false;
+                if(m_minerIoPrioritySaved && !NtApi::setProcessIoPriority(m_savedMinerPid, static_cast<uint32_t>(m_origMinerIoPriority))) ok = false;
+                if(m_minerAffinitySaved && SetProcessAffinityMask(hM, m_origMinerAffinity) == 0) ok = false;
+                if(ok) Core::TransactionJournal::remove(journalId);
+            } else {
+                Core::TransactionJournal::remove(journalId); // PID reused
             }
             CloseHandle(hM);
+        } else if(!NtApi::isProcessRunning(m_savedMinerPid)) {
+            Core::TransactionJournal::remove(journalId);
         }
         m_minerStateSaved = false;
         m_savedMinerPid = 0;
@@ -288,12 +406,16 @@ void FluxMiningMode::restoreNormalOptimizations() {
         m_timerResolutionSet = false;
     }
     if (m_coreParkingApplied) {
-        NtApi::setCoreParkingMinCores(m_originalCoreParkingPercent);
+        if(NtApi::setCoreParkingMinCores(m_originalCoreParkingPercent)) {
+            Core::TransactionJournal::remove(L"miningmode:coreparking");
+        }
         m_coreParkingApplied = false;
         Logger::instance().info("[FluxMiningMode] Core parking restored to original value");
     }
     if(m_fileCacheTunedForMining && m_originalFileCacheMax > 0) {
-        NtApi::setSystemFileCacheSize(m_originalFileCacheMin, m_originalFileCacheMax);
+        if(NtApi::setSystemFileCacheSize(m_originalFileCacheMin, m_originalFileCacheMax)) {
+            Core::TransactionJournal::remove(L"miningmode:filecache");
+        }
         m_fileCacheTunedForMining = false;
         Logger::instance().info("[FluxMiningMode] File cache restored to original size");
     }

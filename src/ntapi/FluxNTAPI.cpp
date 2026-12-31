@@ -310,6 +310,48 @@ return false;
     CloseHandle(hProcess);
     return result != FALSE;
 }
+int getProcessMemoryPriority(uint32_t pid) {
+    if(pid <= 4) return -1;
+    HANDLE hProcess = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid);
+    if(!hProcess) {
+        ScopedPrivilege _priv(SE_DEBUG_NAME);
+        hProcess = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid);
+    }
+    if(!hProcess) return -1;
+    MEMORY_PRIORITY_INFORMATION info{};
+    const BOOL ok = GetProcessInformation(hProcess, ProcessMemoryPriority, &info, sizeof(info));
+    CloseHandle(hProcess);
+    if(!ok) return -1;
+    if(info.MemoryPriority < MEMORY_PRIORITY_VERY_LOW || info.MemoryPriority > MEMORY_PRIORITY_NORMAL)
+        return -1;
+    return static_cast<int>(info.MemoryPriority);
+}
+bool setProcessMemoryPriority(uint32_t pid, uint32_t priority) {
+    if(pid <= 4) return false;
+    if(priority < MEMORY_PRIORITY_VERY_LOW || priority > MEMORY_PRIORITY_NORMAL) return false;
+    HANDLE hProcess = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
+    if(!hProcess) {
+        ScopedPrivilege _priv(SE_DEBUG_NAME);
+        hProcess = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
+    }
+    if(!hProcess) return false;
+    MEMORY_PRIORITY_INFORMATION info{};
+    info.MemoryPriority = priority;
+    const BOOL ok = SetProcessInformation(hProcess, ProcessMemoryPriority, &info, sizeof(info));
+    CloseHandle(hProcess);
+    return ok != FALSE;
+}
+bool trimColdProcess(uint32_t pid) {
+    if(pid <= 4 || isCriticalSystemProcess(pid)) return false;
+    const int original = getProcessMemoryPriority(pid);
+    bool priorityChanged = false;
+    if(original >= MEMORY_PRIORITY_VERY_LOW && original <= MEMORY_PRIORITY_NORMAL) {
+        priorityChanged = setProcessMemoryPriority(pid, MEMORY_PRIORITY_VERY_LOW);
+    }
+    const bool trimmed = trimProcessWorkingSet(pid);
+    if(priorityChanged) setProcessMemoryPriority(pid, static_cast<uint32_t>(original));
+    return trimmed;
+}
 bool trimAllProcesses() {
     ScopedPrivilege _priv(SE_DEBUG_NAME);
     auto entries = Process::ProcessCache::instance().processes();
@@ -1863,6 +1905,21 @@ bool setProcessEfficiencyMode(uint32_t pid, bool enabled) {
     bool ok = setProcessEfficiencyMode(hProcess, enabled);
     CloseHandle(hProcess);
     return ok;
+}
+int getProcessEfficiencyMode(uint32_t pid) {
+    HANDLE hProcess = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid);
+    if(!hProcess) {
+        ScopedPrivilege _priv(SE_DEBUG_NAME);
+        hProcess = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid);
+    }
+    if(!hProcess) return -1;
+    PROCESS_POWER_THROTTLING_STATE state{};
+    state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    const BOOL ok = GetProcessInformation(hProcess, ProcessPowerThrottling,
+        &state, sizeof(state));
+    CloseHandle(hProcess);
+    if(!ok) return -1;
+    return (state.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) ? 1 : 0;
 }
 bool gentleStandbyClean(uint64_t chunkSizeBytes, int maxChunks) {
     if(chunkSizeBytes == 0 || maxChunks <= 0) return false;

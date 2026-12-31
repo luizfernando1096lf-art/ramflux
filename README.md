@@ -2,7 +2,7 @@
 
 **Intelligent Memory Orchestrator for Windows**
 
-[![Version](https://img.shields.io/badge/version-2.56.0-blue.svg)](https://github.com/luizfernando1096lf-art/ramflux/releases)
+[![Version](https://img.shields.io/badge/version-2.57.0-blue.svg)](https://github.com/luizfernando1096lf-art/ramflux/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4.svg)](https://github.com/luizfernando1096lf-art/ramflux)
 [![C++](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)](https://en.cppreference.com/w/cpp/20)
 [![Qt](https://img.shields.io/badge/Qt-6.11-41CD52.svg)](https://www.qt.io)
@@ -206,11 +206,18 @@ See [ARCHITECTURE.md](Docs/ARCHITECTURE.md) for full documentation.
 
 ## Versioning
 
-This project follows [Semantic Versioning](https://semver.org/). The current version is **2.56.0**.
+This project follows [Semantic Versioning](https://semver.org/). The current version is **2.57.0**.
 
 | Stream | Version |
 |--------|---------|
-| Latest Release | [v2.56.0](https://github.com/luizfernando1096lf-art/ramflux/releases/tag/v2.56.0) |
+| Latest Release | [v2.57.0](https://github.com/luizfernando1096lf-art/ramflux/releases/tag/v2.57.0) |
+
+### v2.57.0 - Lote 4: Robustez Transacional e Páginas Frias Honestas
+
+**Novidades** (detalhes em [CHANGELOG.md](CHANGELOG.md)):
+- **Journal transacional + recuperação de crash** - `TransactionJournal` persiste o estado original em `QSettings` (write-ahead) antes de GameMode/MiningMode alterarem page/CPU/IO priority, afinidade, file cache ou core parking; `initialize()` recupera entradas pendentes de forma segura contra PID reutilizado e `shutdown()` restaura sempre que algo foi aplicado; chave `transactionJournal` tratada como interna em CLI/export/import e `--status` informa `pendingTransactions`
+- **Testes de caos/Fuzz** - `TestTransactionJournal` simula crash no meio do apply, JSON corrompido, PID morto/reutilizado/inacessível e exceção no handler; `TestQosRollback` faz fuzz determinístico da reversão de page/IO/efficiency/firewall (incluindo falhas transitórias com retry) contra processo filho real `ping.exe`
+- **Páginas frias (memory priority)** - `ColdPagePolicy` puro decide elegibilidade (WS >= 100 MB, cold ratio >= 30%, ociosidade >= 60s, exclusão de self/críticos); `trimColdPages` usa `SetProcessInformation(ProcessMemoryPriority)` com `MEMORY_PRIORITY_VERY_LOW` antes do trim e restaura a prioridade original. `OfferVirtualMemory` entre processos é documentado como não viável (sem handle de processo; só atua no próprio processo)
 
 ### v2.56.0 - Lote 3: Perfis Auto-Aprendidos, i18n, SDK de Plugins e Standby 0-7
 

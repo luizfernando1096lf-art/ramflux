@@ -26,6 +26,12 @@ double getCompressionRatio();
 uint64_t getWorkingSetSize(uint32_t processId);
 uint64_t getPrivateWorkingSet(uint32_t processId);
 bool trimProcessWorkingSet(uint32_t processId);
+// Memory priority (Windows 8+): MEMORY_PRIORITY_VERY_LOW..MEMORY_PRIORITY_NORMAL (1..5)
+int getProcessMemoryPriority(uint32_t pid);
+bool setProcessMemoryPriority(uint32_t pid, uint32_t priority);
+// Lowers memory priority, trims the working set (cold pages go to the
+// low-priority standby list) and restores the original memory priority.
+bool trimColdProcess(uint32_t pid);
 bool trimAllProcesses();
 std::vector<uint32_t> getProcessesWithLargeWS(uint64_t thresholdBytes);
 void setProcessStandbyCache(const std::unordered_map<uint32_t, uint64_t>& cache);
@@ -299,6 +305,8 @@ bool prefetchProcessPages(uint32_t pid, const uint64_t* pageAddresses, size_t co
 // Efficiency Mode (EcoQoS) — Windows 10 1809+ power throttling
 bool setProcessEfficiencyMode(uint32_t pid, bool enabled);
 bool setProcessEfficiencyMode(HANDLE hProcess, bool enabled);
+// Returns 1 if efficiency mode (EcoQoS) is enabled, 0 if disabled, -1 if unknown.
+int getProcessEfficiencyMode(uint32_t pid);
 // Gentle standby cleaning — clears standby in phases with disk I/O monitoring
 bool gentleStandbyClean(uint64_t chunkSizeBytes = 512ULL * 1024 * 1024, int maxChunks = 4);
 } // namespace RAMFlux::NtApi
