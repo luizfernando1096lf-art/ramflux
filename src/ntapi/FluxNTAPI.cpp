@@ -1797,31 +1797,39 @@ bool purgeLowPriorityStandby() {
 }
 }
 bool selectiveStandbyClean(uint32_t maxPriority) {
-    if(maxPriority == 0) return false;
-    auto entries = Process::ProcessCache::instance().processes();
-    uint32_t selfPid = GetCurrentProcessId();
-    HWND fgHwnd = GetForegroundWindow();
-    DWORD fgPid = 0;
-    if(fgHwnd) GetWindowThreadProcessId(fgHwnd, &fgPid);
-    auto now = std::chrono::steady_clock::now();
+    if(maxPriority > 7) maxPriority = 7;
+    // Command 5 only evicts priority-0 standby pages. Target priority 0 is
+    // therefore always actionable; targets 1..7 additionally demote eligible
+    // idle processes to very low page priority and trim their working sets so
+    // their pages re-enter standby at priority 0 before we purge. Pages already
+    // in standby buckets 1..7 cannot be selectively evicted with a documented
+    // API - critical pressure escalates to a full purge in FluxCleaner.
     bool anyTrimmed = false;
     std::vector<std::pair<uint32_t, int>> changedPriorities;
-    for(const auto& e : entries) {
-        if(e.pid == selfPid || e.pid <= 4) continue;
-        if(e.workingSet == 0) continue;
-        if(e.lastWsChangeTime.time_since_epoch().count() <= 0) continue; // unknown age: not safe to treat as idle
-        double idleSec = std::chrono::duration<double>(now - e.lastWsChangeTime).count();
-        bool isForeground = (e.pid == fgPid);
-        bool isLarge = (e.workingSet > 500ULL * 1024 * 1024);
-        bool isIdle = (idleSec > 120.0) && !isForeground && !isLarge;
-        if(!isIdle) continue; // never touch active/foreground/large processes
-        int original = getProcessPagePriority(e.pid);
-        if(original < 0) original = Constants::PAGE_PRIORITY_NORMAL;
-        if(original != Constants::PAGE_PRIORITY_VERY_LOW) {
-            if(setProcessPagePriority(e.pid, Constants::PAGE_PRIORITY_VERY_LOW))
-                changedPriorities.emplace_back(e.pid, original);
+    if(maxPriority > 0) {
+        auto entries = Process::ProcessCache::instance().processes();
+        uint32_t selfPid = GetCurrentProcessId();
+        HWND fgHwnd = GetForegroundWindow();
+        DWORD fgPid = 0;
+        if(fgHwnd) GetWindowThreadProcessId(fgHwnd, &fgPid);
+        auto now = std::chrono::steady_clock::now();
+        for(const auto& e : entries) {
+            if(e.pid == selfPid || e.pid <= 4) continue;
+            if(e.workingSet == 0) continue;
+            if(e.lastWsChangeTime.time_since_epoch().count() <= 0) continue; // unknown age: not safe to treat as idle
+            double idleSec = std::chrono::duration<double>(now - e.lastWsChangeTime).count();
+            bool isForeground = (e.pid == fgPid);
+            bool isLarge = (e.workingSet > 500ULL * 1024 * 1024);
+            bool isIdle = (idleSec > 120.0) && !isForeground && !isLarge;
+            if(!isIdle) continue; // never touch active/foreground/large processes
+            int original = getProcessPagePriority(e.pid);
+            if(original < 0) original = Constants::PAGE_PRIORITY_NORMAL;
+            if(original != Constants::PAGE_PRIORITY_VERY_LOW) {
+                if(setProcessPagePriority(e.pid, Constants::PAGE_PRIORITY_VERY_LOW))
+                    changedPriorities.emplace_back(e.pid, original);
+            }
+            if(trimProcessWorkingSet(e.pid)) anyTrimmed = true;
         }
-        if(trimProcessWorkingSet(e.pid)) anyTrimmed = true;
     }
     // Only evict low-priority standby pages; hot cache pages stay intact.
     bool cleaned = purgeLowPriorityStandby();

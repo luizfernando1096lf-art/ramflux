@@ -1,7 +1,7 @@
 ==============================
         RAMFlux - Manual do Usuário
 ==============================
-Versão 2.55.0
+Versão 2.56.0
 
 ÍNDICE
 1. Introdução
@@ -857,6 +857,12 @@ Versão 2.44.2:
 - Regras de processo com escopo por carga de trabalho
   (Workload Condition): a regra só aplica quando a carga ativa
   (Game, Mining, Heavy, Office) corresponde à configurada
+
+Versão 2.56.0 - Lote 3 de Evoluções (perfis auto-aprendidos, i18n, SDK de plugins, standby por prioridade):
+- Perfis auto-aprendidos por executável: após 3 execuções com working set médio > 1 GB e pico > 2 GB, cria automaticamente regra PAGE_PRIORITY_LOW persistente para processos em segundo plano; processos críticos do sistema e o próprio RAMFlux são ignorados
+- Internacionalização: traduções versionadas em translations/ (pt_BR e en), seleção por Configurações > Idioma ou --lang <en|pt_BR|auto>, persistida em QSettings ("language") e exposta em --status
+- SDK de plugins: contrato IPlugin/IPluginContext documentado em Docs/PLUGIN_SDK.md e exemplo compilável em sdk/example/ExamplePlugin.cpp (alvo RamFluxExamplePlugin), mantendo assinatura Authenticode e pinning de publisher
+- Standby por prioridade 0-7: política pura em StandbyPriorityPolicy usa os 8 buckets de standby e a pressão; comando 5 limpa prioridade 0, e para prioridades maiores processos ociosos elegíveis são rebaixados/trimados antes do purge; prioridades 1-7 residentes só são liberadas via purge completo em pressão crítica (documentado na UI e logs)
 
 ==============================
 © 2026 RAMFlux Technologies

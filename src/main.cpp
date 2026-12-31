@@ -6,6 +6,7 @@
 #include <QSettings>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -42,6 +43,8 @@
 #include "plugins/PluginManager.h"
 #include "rules/ProcessRulesEngine.h"
 #include "classifier/FluxClassifier.h"
+#include "profiles/AutoProfileLearner.h"
+#include "i18n/TranslationManager.h"
 #include "ui/MainWindow.h"
 #include "benchmark/BenchmarkRunner.h"
 #include "io/ConfigIO.h"
@@ -138,6 +141,7 @@ struct CliOptions {
     std::string configKey;
     std::string configValue;
     std::string exportPath;
+    std::string language;
 };
 
 void printJson(const QJsonObject& obj) {
@@ -197,6 +201,13 @@ int main(int argc, char* argv[]) {
                 opt.configOp = 1;
                 opt.headless = true;
             }
+        } else if(arg == "--lang") {
+            if(i + 1 < argc) {
+                opt.language = argv[++i];
+            } else {
+                fprintf(stderr, "Missing value for --lang\n");
+                return 2;
+            }
         } else if(arg == "--export") {
             if(i + 1 < argc) {
                 opt.exportPath = argv[++i];
@@ -240,6 +251,7 @@ int main(int argc, char* argv[]) {
         fprintf(stdout, "  --config [show]        Print persisted settings\n");
         fprintf(stdout, "  --config set <k> <v>   Persist a setting value (restart required to apply)\n");
         fprintf(stdout, "  --export <file>        Export configuration JSON and exit\n");
+        fprintf(stdout, "  --lang <code>          UI language: en, pt_BR or auto (default from settings)\n");
         fprintf(stdout, "  --benchmark, -b [baseSec] [postSec]\n");
         fprintf(stdout, "                         Run benchmark (append --json for JSON on stdout)\n");
         fprintf(stdout, "  --bench-no-pressure    Skip the RAM pressure phase during benchmark\n");
@@ -259,6 +271,15 @@ int main(int argc, char* argv[]) {
     app.setApplicationVersion(RAMFlux::Constants::APP_VERSION);
     app.setOrganizationName("RAMFlux");
     app.setWindowIcon(QIcon(":/app.ico"));
+    {
+        QSettings s(QSettings::IniFormat, QSettings::UserScope, "RAMFlux", "RAMFlux");
+        const QString requested = opt.language.empty()
+            ? s.value("language", "auto").toString()
+            : QString::fromStdString(opt.language);
+        RAMFlux::I18n::TranslationManager::instance().install(requested);
+        Logger::instance().info(std::string("[RAMFlux] UI language: ")
+            + RAMFlux::I18n::TranslationManager::instance().currentLanguage().toStdString());
+    }
     Logger::instance().setLogFile("RAMFlux.log");
     if(!opt.headless) {
         Logger::instance().info("[RAMFlux] Initializing GUI...");
@@ -497,6 +518,22 @@ int main(int argc, char* argv[]) {
                 jsonValue = idx;
                 written = true;
             }
+        } else if(keyLower == "language") {
+            const QString raw = value.trimmed().toLower();
+            if(raw == "auto") {
+                s.setValue("language", QStringLiteral("auto"));
+                jsonValue = QStringLiteral("auto");
+                written = true;
+            } else {
+                const QString resolved = RAMFlux::I18n::TranslationManager::resolveLanguage(value);
+                const bool known = (raw == "en" || raw == "english" ||
+                    raw.startsWith("pt") || raw == "portuguese");
+                if(known) {
+                    s.setValue("language", resolved);
+                    jsonValue = resolved;
+                    written = true;
+                }
+            }
         } else if(isBoolSettingKey(keyLower)) {
             bool b = false;
             if(parseBoolSetting(value, b)) {
@@ -586,6 +623,13 @@ int main(int argc, char* argv[]) {
         const double compressedGB = getCompressedMemorySize() / 1.0e9;
         const double modifiedGB = getTotalModifiedMemory() / 1.0e9;
         const char* profileName = RAMFlux::Constants::ProfileNames[profileIdx];
+        RAMFlux::Profiles::AutoProfileLearner profileLearner;
+        profileLearner.load();
+        const auto learnedProfiles = profileLearner.profiles();
+        QJsonArray learnedNames;
+        for(const auto& lp : learnedProfiles) {
+            learnedNames.append(QString::fromStdString(lp.exeName));
+        }
         if(opt.jsonReport) {
             QJsonObject out;
             out["version"] = RAMFlux::Constants::APP_VERSION;
@@ -604,6 +648,9 @@ int main(int argc, char* argv[]) {
             out["rules"] = ruleCount;
             out["qosRules"] = qosRuleCount;
             out["qosEnabled"] = qosEnabled;
+            out["learnedProfiles"] = static_cast<int>(learnedProfiles.size());
+            out["learnedProfileNames"] = learnedNames;
+            out["language"] = RAMFlux::I18n::TranslationManager::instance().currentLanguage();
             printJson(out);
         } else {
             fprintf(stdout, "RAMFlux %s status\n", RAMFlux::Constants::APP_VERSION);
@@ -616,6 +663,9 @@ int main(int argc, char* argv[]) {
             fprintf(stdout, "Auto-Optimize: %s | AI heuristics: %s | Rules: %d | QoS: %d rules (%s)\n",
                 autoOptimize ? "on" : "off", heuristicsEnabled ? "on" : "off",
                 ruleCount, qosRuleCount, qosEnabled ? "enabled" : "disabled");
+            fprintf(stdout, "Learned profiles: %llu | Language: %s\n",
+                static_cast<unsigned long long>(learnedProfiles.size()),
+                RAMFlux::I18n::TranslationManager::instance().currentLanguage().toUtf8().constData());
             fflush(stdout);
         }
         core.shutdown();

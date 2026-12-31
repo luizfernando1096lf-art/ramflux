@@ -9,6 +9,10 @@
 #include "TestConfigSerialization.h"
 #include "TestDedupAccounting.h"
 #include "TestQosPersistence.h"
+#include "TestAutoProfileLearner.h"
+#include "TestTranslationManager.h"
+#include "TestStandbyPolicy.h"
+#include "TestPluginContract.h"
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -41,6 +45,22 @@ int main(int argc, char** argv) {
     }
     {
         TestQosPersistence tc;
+        status |= QTest::qExec(&tc, argc, argv);
+    }
+    {
+        TestAutoProfileLearner tc;
+        status |= QTest::qExec(&tc, argc, argv);
+    }
+    {
+        TestTranslationManager tc;
+        status |= QTest::qExec(&tc, argc, argv);
+    }
+    {
+        TestStandbyPolicy tc;
+        status |= QTest::qExec(&tc, argc, argv);
+    }
+    {
+        TestPluginContract tc;
         status |= QTest::qExec(&tc, argc, argv);
     }
     return status;

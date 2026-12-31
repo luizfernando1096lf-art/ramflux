@@ -3,10 +3,12 @@
 #include "StandbyWidget.h"
 #include "core/FluxCore.h"
 #include "ai/HeuristicEngine.h"
+#include "ntapi/FluxNTAPI.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGroupBox>
 #include <QHeaderView>
+#include <QStringList>
 
 namespace RAMFlux::UI {
 
@@ -28,11 +30,11 @@ void StandbyWidget::setupUI() {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
 
-    auto* group = new QGroupBox("Standby Memory by Process");
+    auto* group = new QGroupBox(tr("Standby Memory by Process"));
     auto* groupLayout = new QVBoxLayout(group);
 
     auto* headerLayout = new QHBoxLayout;
-    m_infoLabel = new QLabel("Processes with standby cache allocations");
+    m_infoLabel = new QLabel(tr("Processes with standby cache allocations"));
     m_infoLabel->setStyleSheet("font-weight: bold; font-size: 12px;");
     headerLayout->addWidget(m_infoLabel);
     headerLayout->addStretch();
@@ -40,9 +42,14 @@ void StandbyWidget::setupUI() {
     headerLayout->addWidget(m_statsLabel);
     groupLayout->addLayout(headerLayout);
 
+    m_priorityLabel = new QLabel(tr("Standby priority buckets: unavailable"));
+    m_priorityLabel->setWordWrap(true);
+    m_priorityLabel->setStyleSheet("font-size: 11px; color: #a6adc8;");
+    groupLayout->addWidget(m_priorityLabel);
+
     m_table = new QTableWidget(0, 5);
     m_table->setHorizontalHeaderLabels({
-        "PID", "Process", "Standby", "Working Set", "Confidence"
+        tr("PID"), tr("Process"), tr("Standby"), tr("Working Set"), tr("Confidence")
     });
     m_table->horizontalHeader()->setStretchLastSection(true);
     m_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
@@ -55,6 +62,19 @@ void StandbyWidget::setupUI() {
 }
 
 void StandbyWidget::refresh() {
+    uint32_t buckets[8]{};
+    if(NtApi::standbyPriorityDistribution(buckets)) {
+        const uint64_t pageSize = 4096ULL;
+        QStringList parts;
+        for(int i = 0; i < 8; ++i) {
+            parts << QString("P%1: %2").arg(i).arg(formatBytes(buckets[i] * pageSize));
+        }
+        m_priorityLabel->setText(
+            tr("Standby priority buckets (0 = lowest, purge command only clears P0; idle demote/trim moves eligible pages to P0): %1")
+                .arg(parts.join(", ")));
+    } else {
+        m_priorityLabel->setText(tr("Standby priority buckets: unavailable"));
+    }
     auto* engine = dynamic_cast<AI::HeuristicEngine*>(
         Core::FluxCore::instance().moduleManager().getModule("HeuristicEngine"));
     if(!engine) return;

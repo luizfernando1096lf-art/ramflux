@@ -109,9 +109,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                 bool isFs = watcher->result();
                 watcher->deleteLater();
                 if(isFs) {
-                    m_gameModeLabel->setText("GAME DETECTED");
+                    m_gameModeLabel->setText(tr("GAME DETECTED"));
                     m_gameModeLabel->setStyleSheet("color: #f38ba8; padding: 2px 8px; font-weight: bold;");
-                } else if(m_gameModeLabel->text() == "GAME DETECTED") {
+                } else if(m_gameModeLabel->text() == tr("GAME DETECTED")) {
                     m_gameModeLabel->setText("");
                 }
             });
@@ -186,11 +186,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             if(!cleaner) return;
             cleaner->quickClean();
             if(!weakThis) return;
-            weakThis->m_statusLabel->setText("Startup clean completed");
+            weakThis->m_statusLabel->setText(tr("Startup clean completed"));
             QPointer<MainWindow> weak2(weakThis);
             QTimer::singleShot(5000, weakThis, [weak2]() {
                 if(!weak2) return;
-                weak2->m_statusLabel->setText("Ready");
+                weak2->m_statusLabel->setText(tr("Ready"));
             });
         });
     }
@@ -227,7 +227,7 @@ void MainWindow::setupUI() {
     auto* mainLayout = new QVBoxLayout(centralWidget);
     mainLayout->setContentsMargins(0, 0, 0, 0);
     mainLayout->setSpacing(0);
-    m_statusLabel = new QLabel("Ready", this);
+    m_statusLabel = new QLabel(tr("Ready"), this);
     m_statusLabel->setStyleSheet("color: #a6adc8; padding: 2px 8px;");
     m_cleanStatsLabel = new QLabel("", this);
     m_cleanStatsLabel->setStyleSheet("color: #585b70; padding: 2px 8px;");
@@ -239,71 +239,71 @@ void MainWindow::setupUI() {
     m_tabWidget->setDocumentMode(true);
     auto* dashboardTab = new QWidget();
     setupDashboardTab(dashboardTab);
-    m_tabWidget->addTab(dashboardTab, "Dashboard");
+    m_tabWidget->addTab(dashboardTab, tr("Dashboard"));
     auto* processesTab = new QWidget();
     setupProcessesTab(processesTab);
-    m_tabWidget->addTab(processesTab, "Processes");
+    m_tabWidget->addTab(processesTab, tr("Processes"));
     auto* leakTab = new QWidget();
     setupLeakHunterTab(leakTab);
-    m_tabWidget->addTab(leakTab, "Leak Hunter");
+    m_tabWidget->addTab(leakTab, tr("Leak Hunter"));
     auto* mmTab = new QWidget();
     setupMemoryMapTab(mmTab);
-    m_tabWidget->addTab(mmTab, "Memory Map");
+    m_tabWidget->addTab(mmTab, tr("Memory Map"));
     auto* infoTab = new QWidget();
     setupInfoTab(infoTab);
-    m_tabWidget->addTab(infoTab, "System Info");
+    m_tabWidget->addTab(infoTab, tr("System Info"));
     auto* consoleTab = new QWidget();
     setupConsoleTab(consoleTab);
-    m_tabWidget->addTab(consoleTab, "Console");
+    m_tabWidget->addTab(consoleTab, tr("Console"));
     auto* scheduler = dynamic_cast<Scheduler::FluxScheduler*>(
         Core::FluxCore::instance().moduleManager().getModule("FluxScheduler"));
     if(scheduler) {
         scheduler->setIoMonitorEnabled(true);
         auto* ioTab = new IoDashboardWidget(scheduler);
-        m_tabWidget->addTab(ioTab, "I/O");
+        m_tabWidget->addTab(ioTab, tr("I/O"));
     }
     m_heatmap = new MemoryHeatmapWidget();
-    m_tabWidget->addTab(m_heatmap, "Heatmap");
+    m_tabWidget->addTab(m_heatmap, tr("Heatmap"));
     m_forecastWidget = new ForecastWidget();
-    m_tabWidget->addTab(m_forecastWidget, "Forecast");
+    m_tabWidget->addTab(m_forecastWidget, tr("Forecast"));
     m_diagnosticsEngine = std::make_shared<Diagnostics::DiagnosticsEngine>();
     m_diagnosticsEngine->setEnabled(true);
     m_healthWidget = new HealthDashboardWidget();
     m_healthWidget->setEngine(m_diagnosticsEngine);
-    m_tabWidget->addTab(m_healthWidget, "Health");
+    m_tabWidget->addTab(m_healthWidget, tr("Health"));
     m_diagnosticsEngine->start();
     auto* pluginTab = new PluginBrowserWidget();
-    m_tabWidget->addTab(pluginTab, "Plugins");
+    m_tabWidget->addTab(pluginTab, tr("Plugins"));
     auto* benchmarkTab = new BenchmarkWidget();
-    m_tabWidget->addTab(benchmarkTab, "Benchmark");
+    m_tabWidget->addTab(benchmarkTab, tr("Benchmark"));
     auto* dedupTab = new DedupWidget();
-    m_tabWidget->addTab(dedupTab, "Dedup");
+    m_tabWidget->addTab(dedupTab, tr("Dedup"));
     auto* classTab = new ClassifierWidget();
-    m_tabWidget->addTab(classTab, "Classifier");
+    m_tabWidget->addTab(classTab, tr("Classifier"));
     auto* prefetchTab = new PrefetchWidget();
-    m_tabWidget->addTab(prefetchTab, "Prefetch");
+    m_tabWidget->addTab(prefetchTab, tr("Prefetch"));
     auto* qosTab = new QosWidget();
-    m_tabWidget->addTab(qosTab, "QoS");
+    m_tabWidget->addTab(qosTab, tr("QoS"));
     auto* schedTab = new SchedulerDashboardWidget();
-    m_tabWidget->addTab(schedTab, "Scheduler");
+    m_tabWidget->addTab(schedTab, tr("Scheduler"));
     mainLayout->addWidget(m_tabWidget);
     setCentralWidget(centralWidget);
-    auto* fileMenu = menuBar()->addMenu("&File");
-    auto* settingsAction = fileMenu->addAction("&Settings");
+    auto* fileMenu = menuBar()->addMenu(tr("&File"));
+    auto* settingsAction = fileMenu->addAction(tr("&Settings"));
     connect(settingsAction, &QAction::triggered, this, &MainWindow::onOpenSettings);
     fileMenu->addSeparator();
-    auto* exportAction = fileMenu->addAction("&Export Configuration...");
+    auto* exportAction = fileMenu->addAction(tr("&Export Configuration..."));
     connect(exportAction, &QAction::triggered, this, [this]() {
         auto path = QFileDialog::getSaveFileName(this, "Export Configuration",
             "RAMFlux_Config.json", "JSON Files (*.json)");
         if(path.isEmpty()) return;
         auto data = IO::collectExportData();
         if(IO::exportToFile(data, path)) {
-            m_statusLabel->setText("Configuration exported");
+            m_statusLabel->setText(tr("Configuration exported"));
             Core::Logger::instance().info("Configuration exported to " + path.toStdString());
         }
     });
-    auto* importAction = fileMenu->addAction("&Import Configuration...");
+    auto* importAction = fileMenu->addAction(tr("&Import Configuration..."));
     connect(importAction, &QAction::triggered, this, [this]() {
         auto path = QFileDialog::getOpenFileName(this, "Import Configuration",
             QString(), "JSON Files (*.json)");
@@ -311,24 +311,24 @@ void MainWindow::setupUI() {
         IO::ExportData data;
         if(!IO::importFromFile(path, data)) return;
         IO::applyImportData(data);
-        m_statusLabel->setText("Configuration imported — restart recommended");
+        m_statusLabel->setText(tr("Configuration imported - restart recommended"));
         Core::Logger::instance().info("Configuration imported from " + path.toStdString());
     });
     fileMenu->addSeparator();
-    auto* quitAction = fileMenu->addAction("&Quit");
+    auto* quitAction = fileMenu->addAction(tr("&Quit"));
     connect(quitAction, &QAction::triggered, this, &QApplication::quit);
-    auto* toolsMenu = menuBar()->addMenu("&Tools");
-    auto* smartAction = toolsMenu->addAction("Smart &Optimize");
+    auto* toolsMenu = menuBar()->addMenu(tr("&Tools"));
+    auto* smartAction = toolsMenu->addAction(tr("Smart &Optimize"));
     connect(smartAction, &QAction::triggered, this, &MainWindow::onSmartOptimize);
-    auto* deepAction = toolsMenu->addAction("&Deep Clean");
+    auto* deepAction = toolsMenu->addAction(tr("&Deep Clean"));
     connect(deepAction, &QAction::triggered, this, &MainWindow::onDeepClean);
-    auto* helpMenu = menuBar()->addMenu("&Help");
+    auto* helpMenu = menuBar()->addMenu(tr("&Help"));
     auto* manualPtAction = helpMenu->addAction("Manual (Português)");
     connect(manualPtAction, &QAction::triggered, this, [this]() { showManual(":/manual_pt.txt"); });
     auto* manualEnAction = helpMenu->addAction("Manual (English)");
     connect(manualEnAction, &QAction::triggered, this, [this]() { showManual(":/manual_en.txt"); });
     helpMenu->addSeparator();
-    auto* checkUpdateAction = helpMenu->addAction("&Check for Updates");
+    auto* checkUpdateAction = helpMenu->addAction(tr("&Check for Updates"));
     connect(checkUpdateAction, &QAction::triggered, this, [this]() {
         auto* checker = new IO::UpdateChecker(this);
         connect(checker, &IO::UpdateChecker::updateCheckComplete, this,
@@ -356,7 +356,7 @@ void MainWindow::setupUI() {
         checker->checkForUpdates();
     });
     helpMenu->addSeparator();
-    auto* aboutAction = helpMenu->addAction("&About RAMFlux");
+    auto* aboutAction = helpMenu->addAction(tr("&About RAMFlux"));
     connect(aboutAction, &QAction::triggered, this, [this]() {
         QMessageBox::about(this, "About RAMFlux",
             QString("RAMFlux - Memory Flux Analyzer\nVersion %1\n\n"
@@ -897,7 +897,7 @@ void MainWindow::onSmartOptimize() {
     if(telemetry && cleaner) {
         auto snap = telemetry->lastSnapshot();
         if(cleaner->quickClean()) {
-            m_statusLabel->setText("Smart Optimize completed");
+            m_statusLabel->setText(tr("Smart Optimize completed"));
             onMemoryUpdated();
             QSettings s(QSettings::IniFormat, QSettings::UserScope, "RAMFlux", "RAMFlux");
             if(s.value("notifyClean", true).toBool()) {
@@ -906,7 +906,7 @@ void MainWindow::onSmartOptimize() {
                 m_trayManager->showNotification("RAMFlux", QString("Smart Optimize: %1 MB recovered").arg(mb, 0, 'f', 1));
             }
         } else {
-            m_statusLabel->setText("Smart Optimize: nothing to clean");
+            m_statusLabel->setText(tr("Smart Optimize: nothing to clean"));
         }
     } else {
         m_statusLabel->setText("Smart Optimize: modules not available");
@@ -919,7 +919,7 @@ void MainWindow::onDeepClean() {
     if(cleaner) {
         bool ok = cleaner->deepClean();
         if(ok) {
-            m_statusLabel->setText("Deep Clean completed");
+            m_statusLabel->setText(tr("Deep Clean completed"));
             onMemoryUpdated();
             QSettings s(QSettings::IniFormat, QSettings::UserScope, "RAMFlux", "RAMFlux");
             if(s.value("notifyClean", true).toBool()) {
@@ -928,7 +928,7 @@ void MainWindow::onDeepClean() {
                 m_trayManager->showNotification("RAMFlux", QString("Deep Clean: %1 MB recovered").arg(mb, 0, 'f', 1));
             }
         } else {
-            m_statusLabel->setText("Deep Clean failed");
+            m_statusLabel->setText(tr("Deep Clean failed"));
         }
     } else {
         m_statusLabel->setText("Deep Clean: module not available");

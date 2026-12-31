@@ -20,6 +20,7 @@
 #include <QApplication>
 #include <QStyle>
 #include <QSettings>
+#include "i18n/TranslationManager.h"
 #include <QDir>
 #include <QMessageBox>
 #include <QtConcurrent>
@@ -61,12 +62,12 @@ void setAutostart(bool enable) {    HKEY hKey;
 namespace RAMFlux::UI {
 SettingsDialog::SettingsDialog(QWidget* parent) : QDialog(parent) {    setupUI();    loadSettings();
 }
-void SettingsDialog::setupUI() {    setWindowTitle("RAMFlux Settings");    setMinimumSize(520, 400);    resize(740, 600);    setStyleSheet(R"(        QDialog {            background-color: #1e1e2e;            color: #ffffff;            font-size: 13px;        }        QGroupBox {            border: 2px solid #585b70;            border-radius: 10px;            margin-top: 22px;            color: #ffffff;            font-weight: bold;            font-size: 14px;            background: #181825;        }        QGroupBox::title {            subcontrol-origin: margin;            left: 14px;            padding: 0 10px;        }        QLabel {            color: #cdd6f4;            font-size: 13px;        }        QComboBox {            background-color: #313244;            color: #ffffff;            border: 1px solid #585b70;            border-radius: 6px;            padding: 8px 12px;            min-width: 200px;            font-size: 13px;        }        QComboBox::drop-down {            border: none;            width: 30px;        }        QComboBox QAbstractItemView {            background-color: #313244;            color: #ffffff;            selection-background-color: #585b70;            font-size: 14px;            padding: 6px;        }        QCheckBox {            color: #ffffff;            spacing: 10px;            font-size: 13px;            padding: 3px 0;        }        QCheckBox::indicator {            width: 26px;            height: 26px;            border-radius: 5px;            border: 2px solid #6c7086;        }        QCheckBox::indicator:checked {            background-color: #89b4fa;            border-color: #89b4fa;        }        QCheckBox::indicator:hover {            border-color: #b4d0fb;        }        QSpinBox {            background-color: #313244;            color: #ffffff;            border: 1px solid #585b70;            border-radius: 6px;            padding: 6px 10px;            font-size: 13px;            min-height: 24px;        }        QSlider::groove:horizontal {            height: 8px;            background: #313244;            border-radius: 4px;        }        QSlider::handle:horizontal {            background: #89b4fa;            width: 24px;            height: 24px;            margin: -8px 0;            border-radius: 12px;        }        QSlider::handle:horizontal:hover {            background: #b4d0fb;        }        QSlider::sub-page:horizontal {            background: #89b4fa;            border-radius: 4px;        }        QPushButton {            background-color: #89b4fa;            color: #1e1e2e;            border: none;            border-radius: 8px;            padding: 8px 24px;            font-weight: bold;            font-size: 14px;        }        QPushButton:hover { background-color: #b4d0fb; }        QPushButton:pressed { background-color: #7f849c; }    )");
+void SettingsDialog::setupUI() {    setWindowTitle(tr("RAMFlux Settings"));    setMinimumSize(520, 400);    resize(740, 600);    setStyleSheet(R"(        QDialog {            background-color: #1e1e2e;            color: #ffffff;            font-size: 13px;        }        QGroupBox {            border: 2px solid #585b70;            border-radius: 10px;            margin-top: 22px;            color: #ffffff;            font-weight: bold;            font-size: 14px;            background: #181825;        }        QGroupBox::title {            subcontrol-origin: margin;            left: 14px;            padding: 0 10px;        }        QLabel {            color: #cdd6f4;            font-size: 13px;        }        QComboBox {            background-color: #313244;            color: #ffffff;            border: 1px solid #585b70;            border-radius: 6px;            padding: 8px 12px;            min-width: 200px;            font-size: 13px;        }        QComboBox::drop-down {            border: none;            width: 30px;        }        QComboBox QAbstractItemView {            background-color: #313244;            color: #ffffff;            selection-background-color: #585b70;            font-size: 14px;            padding: 6px;        }        QCheckBox {            color: #ffffff;            spacing: 10px;            font-size: 13px;            padding: 3px 0;        }        QCheckBox::indicator {            width: 26px;            height: 26px;            border-radius: 5px;            border: 2px solid #6c7086;        }        QCheckBox::indicator:checked {            background-color: #89b4fa;            border-color: #89b4fa;        }        QCheckBox::indicator:hover {            border-color: #b4d0fb;        }        QSpinBox {            background-color: #313244;            color: #ffffff;            border: 1px solid #585b70;            border-radius: 6px;            padding: 6px 10px;            font-size: 13px;            min-height: 24px;        }        QSlider::groove:horizontal {            height: 8px;            background: #313244;            border-radius: 4px;        }        QSlider::handle:horizontal {            background: #89b4fa;            width: 24px;            height: 24px;            margin: -8px 0;            border-radius: 12px;        }        QSlider::handle:horizontal:hover {            background: #b4d0fb;        }        QSlider::sub-page:horizontal {            background: #89b4fa;            border-radius: 4px;        }        QPushButton {            background-color: #89b4fa;            color: #1e1e2e;            border: none;            border-radius: 8px;            padding: 8px 24px;            font-weight: bold;            font-size: 14px;        }        QPushButton:hover { background-color: #b4d0fb; }        QPushButton:pressed { background-color: #7f849c; }    )");
     auto* mainLayout = new QVBoxLayout(this);    mainLayout->setContentsMargins(0, 0, 0, 0);
     auto* scrollArea = new QScrollArea(this);    scrollArea->setWidgetResizable(true);    scrollArea->setStyleSheet("QScrollArea { border: none; background: transparent; } QScrollBar:vertical { background: #181825; width: 10px; } QScrollBar::handle:vertical { background: #45475a; border-radius: 5px; min-height: 30px; } QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }");
     auto* scrollContent = new QWidget();    scrollContent->setStyleSheet("background: transparent;");
     auto* contentLayout = new QVBoxLayout(scrollContent);    contentLayout->setSpacing(16);    contentLayout->setContentsMargins(24, 20, 24, 20);
-    auto* profileGroup = new QGroupBox("Profile", scrollContent);
+    auto* profileGroup = new QGroupBox(tr("Profile"), scrollContent);
     profileGroup->setStyleSheet("QGroupBox { border: 2px solid #585b70; border-radius: 10px; margin-top: 22px; color: #ffffff; font-weight: bold; font-size: 16px; background: #181825; } QGroupBox::title { subcontrol-origin: margin; left: 14px; padding: 0 10px; }");
     auto* profileLayout = new QFormLayout(profileGroup);    profileLayout->setSpacing(12);    profileLayout->setContentsMargins(16, 20, 16, 20);    m_profileCombo = new QComboBox(this);        m_profileCombo->addItem("Economy - Maximum power saving");
     m_profileCombo->addItem("Balanced - Default optimized");
@@ -81,7 +82,7 @@ void SettingsDialog::setupUI() {    setWindowTitle("RAMFlux Settings");    setMi
             if(pm) applyProfileToUI(pm->configForProfile(static_cast<Constants::ProfileType>(idx)), idx == 5);
         }
     });    profileLayout->addRow("Active Profile:", m_profileCombo);    contentLayout->addWidget(profileGroup);
-    auto* behaviorGroup = new QGroupBox("Behavior", this);
+    auto* behaviorGroup = new QGroupBox(tr("Behavior"), this);
     auto* behaviorLayout = new QVBoxLayout(behaviorGroup);    behaviorLayout->setSpacing(6);    behaviorLayout->setContentsMargins(16, 20, 16, 20);    m_autoOptimizeCheck = new QCheckBox("Enable Auto-optimization", this);    m_gameModeCheck = new QCheckBox("Enable Game Mode Detection", this);    m_autoGameDetectCheck = new QCheckBox("Auto-detect full-screen games", this);    m_startMinimizedCheck = new QCheckBox("Start Minimized to Tray", this);    m_autostartCheck = new QCheckBox("Start with Windows", this);        m_notifyCleanCheck = new QCheckBox("Show notification after cleaning", this);
     m_aiHeuristicsCheck = new QCheckBox("Enable AI Heuristics (workload detection + pressure prediction)", this);
     m_miningModeCheck = new QCheckBox("Enable Mining Mode (CPU miner optimization)", this);
@@ -145,7 +146,7 @@ void SettingsDialog::setupUI() {    setWindowTitle("RAMFlux Settings");    setMi
     });
     behaviorLayout->addWidget(resetBtn);
     contentLayout->addWidget(behaviorGroup);
-    auto* themeGroup = new QGroupBox("Appearance", this);
+    auto* themeGroup = new QGroupBox(tr("Appearance"), this);
     auto* themeLayout = new QFormLayout(themeGroup);
     themeLayout->setSpacing(12);
     themeLayout->setContentsMargins(16, 20, 16, 20);
@@ -154,10 +155,14 @@ void SettingsDialog::setupUI() {    setWindowTitle("RAMFlux Settings");    setMi
     for (int i = 0; i < tmgr.themeCount(); ++i) {
         m_themeCombo->addItem(tmgr.themeName(i));
     }
-    themeLayout->addRow("Theme:", m_themeCombo);
+    themeLayout->addRow(tr("Theme:"), m_themeCombo);
+    m_languageCombo = new QComboBox(this);
+    m_languageCombo->addItem(QStringLiteral("English"), QStringLiteral("en"));
+    m_languageCombo->addItem(QStringLiteral("Português (Brasil)"), QStringLiteral("pt_BR"));
+    themeLayout->addRow(tr("Language:"), m_languageCombo);
     contentLayout->addWidget(themeGroup);
 
-    auto* rulesGroup = new QGroupBox("Process Rules", this);
+    auto* rulesGroup = new QGroupBox(tr("Process Rules"), this);
     auto* rulesLayout = new QVBoxLayout(rulesGroup);
     rulesLayout->setContentsMargins(16, 20, 16, 16);
     rulesLayout->setSpacing(6);
@@ -198,7 +203,7 @@ void SettingsDialog::setupUI() {    setWindowTitle("RAMFlux Settings");    setMi
     });
     contentLayout->addWidget(rulesGroup);
 
-    auto* watchGroup = new QGroupBox("Watchdog Rules", this);
+    auto* watchGroup = new QGroupBox(tr("Watchdog Rules"), this);
     auto* watchLayout = new QVBoxLayout(watchGroup);
     watchLayout->setContentsMargins(16, 20, 16, 16);
     watchLayout->setSpacing(6);
@@ -239,26 +244,26 @@ void SettingsDialog::setupUI() {    setWindowTitle("RAMFlux Settings");    setMi
     });
     contentLayout->addWidget(watchGroup);
 
-    auto* pollingGroup = new QGroupBox("Polling", this);
+    auto* pollingGroup = new QGroupBox(tr("Polling"), this);
     auto* pollingLayout = new QVBoxLayout(pollingGroup);    pollingLayout->setSpacing(10);    pollingLayout->setContentsMargins(16, 20, 16, 20);    m_pollingLabel = new QLabel("Update Interval: 1000 ms", this);    m_pollingSlider = new QSlider(Qt::Horizontal, this);    m_pollingSlider->setRange(200, 5000);    m_pollingSlider->setValue(1000);    m_pollingSlider->setTickPosition(QSlider::TicksBelow);    m_pollingSlider->setTickInterval(500);    m_pollingSlider->setMinimumHeight(40);    connect(m_pollingSlider, &QSlider::valueChanged, this, [this](int val) {        m_pollingLabel->setText(QString("Update Interval: %1 ms").arg(val));    }
 );    pollingLayout->addWidget(m_pollingLabel);    pollingLayout->addWidget(m_pollingSlider);    contentLayout->addWidget(pollingGroup);
-    auto* leakGroup = new QGroupBox("Leak Detection", this);
+    auto* leakGroup = new QGroupBox(tr("Leak Detection"), this);
     auto* leakLayout = new QFormLayout(leakGroup);    leakLayout->setSpacing(12);    leakLayout->setContentsMargins(16, 20, 16, 20);    m_thresholdSpin = new QSpinBox(this);    m_thresholdSpin->setRange(50, 2000);    m_thresholdSpin->setValue(100);    m_thresholdSpin->setSuffix(" MB");    m_thresholdSpin->setMinimumHeight(34);    leakLayout->addRow("Alert Threshold:", m_thresholdSpin);    contentLayout->addWidget(leakGroup);
-    auto* thresholdGroup = new QGroupBox("Auto-Clean Threshold", this);
+    auto* thresholdGroup = new QGroupBox(tr("Auto-Clean Threshold"), this);
     auto* thresholdLayout = new QVBoxLayout(thresholdGroup);    thresholdLayout->setContentsMargins(16, 20, 16, 16);    thresholdLayout->setSpacing(10);    m_freeMemLabel = new QLabel("Auto-clean when free RAM < 2.0 GB", this);    m_freeMemSlider = new QSlider(Qt::Horizontal, this);    m_freeMemSlider->setRange(1, 16);    m_freeMemSlider->setValue(2);    m_freeMemSlider->setTickPosition(QSlider::TicksBelow);    m_freeMemSlider->setTickInterval(1);    m_freeMemSlider->setMinimumHeight(40);    connect(m_freeMemSlider, &QSlider::valueChanged, this, [this](int val) {        m_freeMemLabel->setText(QString("Auto-clean when free RAM < %1 GB").arg(val));    });    auto* freeMemNote = new QLabel("When free RAM drops below this value, adaptive cleaning triggers automatically.", this);    freeMemNote->setStyleSheet("color: #585b70; font-size: 12px;");    freeMemNote->setWordWrap(true);    thresholdLayout->addWidget(m_freeMemLabel);    thresholdLayout->addWidget(m_freeMemSlider);    thresholdLayout->addWidget(freeMemNote);    contentLayout->addWidget(thresholdGroup);
-    auto* areaGroup = new QGroupBox("Clean Areas", this);
+    auto* areaGroup = new QGroupBox(tr("Clean Areas"), this);
     auto* areaLayout = new QVBoxLayout(areaGroup);    areaLayout->setContentsMargins(16, 20, 16, 16);    areaLayout->setSpacing(4);    m_cleanStandbyCheck = new QCheckBox("Standby List (cached memory)", this);    m_cleanModifiedCheck = new QCheckBox("Modified Page List", this);    m_cleanWorkingSetCheck = new QCheckBox("Process Working Sets", this);    m_cleanFileCacheCheck = new QCheckBox("System File Cache", this);    m_cleanCombinedCheck = new QCheckBox("Combined Page List", this);    m_defragCheck = new QCheckBox("Defragment RAM (combine pages + compact working sets)", this);    m_cleanStandbyCheck->setChecked(true);    m_cleanModifiedCheck->setChecked(true);    m_cleanWorkingSetCheck->setChecked(true);    m_cleanFileCacheCheck->setChecked(false);    m_cleanCombinedCheck->setChecked(false);    m_defragCheck->setChecked(true);    auto* areaNote = new QLabel("Uncheck areas you want to preserve during cleaning.", this);    areaNote->setStyleSheet("color: #585b70; font-size: 12px;");    areaLayout->addWidget(m_cleanStandbyCheck);    areaLayout->addWidget(m_cleanModifiedCheck);    areaLayout->addWidget(m_cleanWorkingSetCheck);    areaLayout->addWidget(m_cleanFileCacheCheck);    areaLayout->addWidget(m_cleanCombinedCheck);    areaLayout->addWidget(m_defragCheck);    areaLayout->addWidget(areaNote);    contentLayout->addWidget(areaGroup);
-    auto* proGroup = new QGroupBox("ProBalance Process Manager", this);
+    auto* proGroup = new QGroupBox(tr("ProBalance Process Manager"), this);
     auto* proLayout = new QVBoxLayout(proGroup);    proLayout->setContentsMargins(16, 20, 16, 16);    proLayout->setSpacing(10);    m_proBalanceCheck = new QCheckBox("Auto-lower priority of memory-heavy processes", this);    m_proBalanceLabel = new QLabel("Process memory threshold: 512 MB", this);    m_proBalanceSlider = new QSlider(Qt::Horizontal, this);    m_proBalanceSlider->setRange(128, 4096);    m_proBalanceSlider->setValue(512);    m_proBalanceSlider->setTickPosition(QSlider::TicksBelow);    m_proBalanceSlider->setTickInterval(256);    m_proBalanceSlider->setMinimumHeight(40);    m_proBalanceSlider->setEnabled(false);    connect(m_proBalanceSlider, &QSlider::valueChanged, this, [this](int val) {        m_proBalanceLabel->setText(QString("Process memory threshold: %1 MB").arg(val));    });    connect(m_proBalanceCheck, &QCheckBox::toggled, m_proBalanceSlider, &QSlider::setEnabled);    auto* proNote = new QLabel("Processes exceeding this threshold get BELOW_NORMAL priority until they calm down.", this);    proNote->setStyleSheet("color: #585b70; font-size: 12px;");    proNote->setWordWrap(true);    proLayout->addWidget(m_proBalanceCheck);    proLayout->addWidget(m_proBalanceLabel);    proLayout->addWidget(m_proBalanceSlider);    proLayout->addWidget(proNote);    contentLayout->addWidget(proGroup);
-    auto* startupGroup = new QGroupBox("Startup Optimization", this);
+    auto* startupGroup = new QGroupBox(tr("Startup Optimization"), this);
     auto* startupLayout = new QVBoxLayout(startupGroup);    startupLayout->setContentsMargins(16, 20, 16, 16);    startupLayout->setSpacing(10);    m_startupOptimizeCheck = new QCheckBox("Perform initial clean on system startup", this);    m_startupOptimizeCheck->setChecked(true);    m_startupDelayLabel = new QLabel("Delay before clean: 30 seconds", this);    m_startupDelaySpin = new QSpinBox(this);    m_startupDelaySpin->setRange(10, 300);    m_startupDelaySpin->setValue(30);    m_startupDelaySpin->setSuffix(" seconds");    m_startupDelaySpin->setMinimumHeight(34);    connect(m_startupDelaySpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int val) {        m_startupDelayLabel->setText(QString("Delay before clean: %1 seconds").arg(val));    });    auto* startupNote = new QLabel("RAMFlux will automatically clean memory shortly after startup to reclaim memory before other apps finish loading.", this);    startupNote->setStyleSheet("color: #585b70; font-size: 12px;");    startupNote->setWordWrap(true);    startupLayout->addWidget(m_startupOptimizeCheck);    auto* delayRow = new QHBoxLayout();    delayRow->addWidget(m_startupDelayLabel);    delayRow->addWidget(m_startupDelaySpin);    delayRow->addStretch();    startupLayout->addLayout(delayRow);    startupLayout->addWidget(startupNote);    contentLayout->addWidget(startupGroup);
-    auto* schedGroup = new QGroupBox("Scheduled Cleaning", this);
+    auto* schedGroup = new QGroupBox(tr("Scheduled Cleaning"), this);
     auto* schedLayout = new QVBoxLayout(schedGroup);    schedLayout->setContentsMargins(16, 20, 16, 16);    schedLayout->setSpacing(10);    m_scheduleCombo = new QComboBox(this);    m_scheduleCombo->addItem("Disabled");    m_scheduleCombo->addItem("Every 30 minutes");    m_scheduleCombo->addItem("Every 1 hour");    m_scheduleCombo->addItem("Every 2 hours");    m_scheduleCombo->addItem("Every 4 hours");    m_scheduleCombo->addItem("Every 6 hours");    m_scheduleCombo->addItem("Every 12 hours");    m_scheduleCombo->addItem("Every 24 hours");    m_scheduleCombo->setMinimumHeight(34);    auto* schedNote = new QLabel("Schedule automatic deep cleaning at regular intervals regardless of memory pressure.", this);    schedNote->setStyleSheet("color: #585b70; font-size: 12px;");    schedNote->setWordWrap(true);    schedLayout->addWidget(new QLabel("Cleaning Schedule:", this));    schedLayout->addWidget(m_scheduleCombo);    schedLayout->addWidget(schedNote);    contentLayout->addWidget(schedGroup);
     contentLayout->addStretch();
     scrollArea->setWidget(scrollContent);
     mainLayout->addWidget(scrollArea, 1);
     auto* btnLayout = new QHBoxLayout();    btnLayout->setContentsMargins(24, 8, 24, 12);
-    auto* saveBtn = new QPushButton("Save && Close", this);    connect(saveBtn, &QPushButton::clicked, this, [this]() {        saveSettings();        accept();    }
+    auto* saveBtn = new QPushButton(tr("Save && Close"), this);    connect(saveBtn, &QPushButton::clicked, this, [this]() {        saveSettings();        accept();    }
 );    btnLayout->addStretch();    btnLayout->addWidget(saveBtn);    mainLayout->addLayout(btnLayout);
     connectUIChangesToCustom();
 }
@@ -289,6 +294,11 @@ void SettingsDialog::loadSettings() {
     int themeIdx = s.value("themeIndex", 0).toInt();
     if(themeIdx < 0 || themeIdx >= m_themeCombo->count()) themeIdx = 0;
     m_themeCombo->setCurrentIndex(themeIdx);
+    const QString lang = I18n::TranslationManager::resolveLanguage(
+        s.value("language", "auto").toString());
+    int langIdx = m_languageCombo->findData(lang);
+    if(langIdx < 0) langIdx = 0;
+    m_languageCombo->setCurrentIndex(langIdx);
     int schedIdx = s.value("scheduleIndex", 0).toInt();
     if(schedIdx < 0 || schedIdx >= m_scheduleCombo->count()) schedIdx = 0;
     m_scheduleCombo->setCurrentIndex(schedIdx);
@@ -316,6 +326,11 @@ void SettingsDialog::saveSettings() {
     s.setValue("rulesEnabled", m_rulesEnabledCheck->isChecked());
     s.setValue("watchdogEnabled", m_watchdogEnabledCheck->isChecked());
     s.setValue("themeIndex", m_themeCombo->currentIndex());
+    if(m_languageCombo) {
+        const QString lang = m_languageCombo->currentData().toString();
+        s.setValue("language", lang);
+        I18n::TranslationManager::instance().install(lang);
+    }
     s.sync();
     auto* engine = dynamic_cast<Rules::ProcessRulesEngine*>(
         Core::FluxCore::instance().moduleManager().getModule("ProcessRulesEngine"));

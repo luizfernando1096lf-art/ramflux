@@ -2,7 +2,7 @@
 
 > Visão: ser o `Process Lasso + RAMMap + ISLC` em um só, mas inteligente, seguro e comprovadamente eficaz.
 >
-> **Status: v2.55.0 (dez/2026)** — checkboxes atualizados contra o código real; itens parciais estão anotados.
+> **Status: v2.56.0 (dez/2026)** - checkboxes atualizados contra o código real; itens parciais estão anotados.
 
 ## Matriz Esforço x Impacto
 
@@ -32,7 +32,7 @@
 - [x] **Off-UI thread:** coleta em `FluxTelemetry`/`MemoryCollector` fora da UI; UI consome `MemorySnapshot` via `EventBus`/`QtConcurrent` + `QFutureWatcher`
 
 ### 2. Orquestração Inteligente (não burra)
-- [ ] **Standby inteligente por prioridade 0-7:** `selectiveStandbyClean`/`intelligentStandbyClean` usam purge padrão/low-priority (comando 5) + heurística de pressão/standby; falta diferenciar prioridades 0-7
+- [x] **Standby inteligente por prioridade 0-7:** `StandbyPriorityPolicy` decide alvo 0-7/demote/purge completo por pressão usando `standbyPriorityDistribution`; comando 5 (prioridade 0) + demote/trim de ociosos para alvos >0; páginas já em 1-7 exigem purge completo (apenas pressão crítica >=90) e a UI/logs documentam isso
 - [ ] **OfferVirtualMemory:** para processos com `coldPageBytes > 30%`, usar `OfferVirtualMemory` ao invés de `EmptyWorkingSet` — sem page fault na volta (`trimColdPages` já mede `coldPageBytes`/`coldPageRatio`)
 
 ### 3. Distribuição
@@ -47,7 +47,7 @@
 - [x] **Explicabilidade:** `m_explainLabel` ("Pressão X% ..." + previsão 60s)
 - [x] **Métrica honesta:** `BenchmarkRunner` reporta `hardFaultChangePct`, `standbyReductionPct`, `totalBytesRecovered`, `efficiencyScore` e os absolutos `hardFaultsDelta` (faults/s pós-opt menos baseline) e `standbyReclaimedBytes` (bytes) em JSON, Markdown, CLI e UI
 - [x] **HeuristicEngine preditivo:** regressão linear em `faultTrend + standbyGB` → prever pressão 60s, agir antes (`PressurePredicted`)
-- [ ] **Perfis auto-aprendidos:** se `exe` tem `avgWorkingSet > 1GB` e `peak > 2GB` em 3 execuções, auto-criar regra `PAGE_PRIORITY_LOW` para background
+- [x] **Perfis auto-aprendidos:** `AutoProfileLearner` rastreia execuções por exe; com `avgWorkingSet > 1GB` e `peak > 2GB` em 3 execuções o `FluxScheduler` cria regra persistente `PAGE_PRIORITY_LOW` no `ProcessRulesEngine` (com guarda de processos críticos, estado em `QSettings` e `--status`)
 - [x] **Persistência QoS + regras:** regras de QoS persistidas em `QSettings` (`qosRules`/`qosEnabled`), com UI de adicionar/remover/limpar e export/import no `ConfigIO`
 
 ---
@@ -66,7 +66,7 @@
 
 - [x] **Lote 1 (v2.54.0):** single-instance da GUI, persistência + UI de regras QoS, `aiHeuristics` aplicado ao engine, CLI (`--status`, `--profile`, `--config`, `--export`, `--benchmark --json`), docs/licença sincronizadas, smoke CLI no CI
 - [x] **Lote 2 (v2.55.0):** testes automatizados (`RAMFluxTests`/QtTest + CTest) e CI corrigido/executando; honestidade do dedup (scanner detection-only, estimativa `(k-1)*4KB`, aviso na UI/logs); métricas absolutas do benchmark (`hardFaultsDelta`, `standbyReclaimedBytes`); workflow noturno `--benchmark` com MSI instalado em runner limpo
-- [ ] **Lote 3:** perfis auto-aprendidos por exe, i18n (`translations/`), SDK de plugins com exemplo, standby por prioridade 0-7
+- [x] **Lote 3 (v2.56.0):** perfis auto-aprendidos por exe (`AutoProfileLearner` → regra `PAGE_PRIORITY_LOW`), i18n (`TranslationManager` + `translations/ramflux_pt_BR.ts`, `--lang`/Configurações), SDK de plugins (`Docs/PLUGIN_SDK.md` + `sdk/example/ExamplePlugin.cpp`/`RamFluxExamplePlugin`), standby por prioridade 0-7 (`StandbyPriorityPolicy` + `standbyPriorityDistribution`/`selectiveStandbyClean` honesto + UI)
 
 ## Como medir sucesso
 

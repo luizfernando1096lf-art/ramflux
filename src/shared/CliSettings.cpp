@@ -60,7 +60,8 @@ bool parseClampedIntSetting(const QString& key, const QString& value, int& out) 
 
 bool isInternalConfigKey(const QString& key) {
     const QString k = key.toLower();
-    return k.startsWith("processrules") || k.startsWith("qosrules") || k.startsWith("qosenabled");
+    return k.startsWith("processrules") || k.startsWith("qosrules") || k.startsWith("qosenabled")
+        || k.startsWith("learnedprofiles");
 }
 
 QString canonicalSettingKey(const QString& keyLower) {

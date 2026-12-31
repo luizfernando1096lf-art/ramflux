@@ -20,4 +20,4 @@
 /test/
 /release/
 /assets/
-/translations/
+/translations/*.qm

@@ -18,6 +18,7 @@ private:
     void setupUI();
     QLabel* m_infoLabel;
     QLabel* m_statsLabel;
+    QLabel* m_priorityLabel;
     QTableWidget* m_table;
     QTimer* m_timer;
 };

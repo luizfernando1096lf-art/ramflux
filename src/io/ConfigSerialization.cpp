@@ -12,7 +12,8 @@ static constexpr int MAX_QOS_RULES = 100;
 
 bool isInternalSettingKey(const QString& key) {
     const QString k = key.toLower();
-    return k.startsWith("processrules") || k.startsWith("qosrules") || k.startsWith("qosenabled");
+    return k.startsWith("processrules") || k.startsWith("qosrules") || k.startsWith("qosenabled")
+        || k.startsWith("learnedprofiles");
 }
 
 bool isImportBlockedSettingKey(const QString& key) {
@@ -21,6 +22,7 @@ bool isImportBlockedSettingKey(const QString& key) {
     if(k.startsWith("processrules")) return true;
     if(k.startsWith("rules")) return true;
     if(k.startsWith("qos")) return true;
+    if(k.startsWith("learnedprofiles")) return true;
     return false;
 }
 

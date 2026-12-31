@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(RAMFlux VERSION 2.55.0 LANGUAGES CXX)
+project(RAMFlux VERSION 2.56.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -64,6 +64,7 @@ set(PROCESS_SOURCES
 
 set(PROFILES_SOURCES
     src/profiles/ProfileManager.cpp
+    src/profiles/AutoProfileLearner.cpp
 )
 
 set(LEAKHUNTER_SOURCES
@@ -152,6 +153,7 @@ set(UI_SOURCES
 
 set(RESOURCES
     resources/app.qrc
+    translations/translations.qrc
 )
 
 add_executable(RAMFluxHelper WIN32
@@ -189,6 +191,8 @@ add_executable(RAMFlux
     ${RULES_SOURCES}
     ${CLASSIFIER_SOURCES}
     ${UI_SOURCES}
+    src/i18n/TranslationManager.cpp
+    src/standby/StandbyPriorityPolicy.cpp
     src/core/EventBus.h
     src/core/FluxCore.h
     src/core/IModule.h
@@ -211,6 +215,9 @@ add_executable(RAMFlux
     src/gamemode/FluxGameMode.h
     src/mining/FluxMiningMode.h
     src/profiles/ProfileManager.h
+    src/profiles/AutoProfileLearner.h
+    src/i18n/TranslationManager.h
+    src/standby/StandbyPriorityPolicy.h
     src/process/ProcessCache.h
     src/leakhunter/LeakHunter.h
     src/hibernate/HibernateAssist.h
@@ -284,6 +291,18 @@ target_sources(RAMFlux PRIVATE
     resources/app.rc
 )
 
+# Plugin SDK example (compiled on every build to keep the public ABI honest).
+add_library(RamFluxExamplePlugin MODULE
+    sdk/example/ExamplePlugin.cpp
+)
+target_include_directories(RamFluxExamplePlugin PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+set_target_properties(RamFluxExamplePlugin PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "ramflux_example_plugin"
+)
+
 if(BUILD_TESTING)
     add_executable(RAMFluxTests
         tests/test_main.cpp
@@ -298,11 +317,23 @@ if(BUILD_TESTING)
         tests/TestConfigSerialization.cpp
         tests/TestQosPersistence.h
         tests/TestQosPersistence.cpp
+        tests/TestAutoProfileLearner.h
+        tests/TestAutoProfileLearner.cpp
+        tests/TestTranslationManager.h
+        tests/TestTranslationManager.cpp
+        tests/TestStandbyPolicy.h
+        tests/TestStandbyPolicy.cpp
+        tests/TestPluginContract.h
+        tests/TestPluginContract.cpp
+        translations/translations.qrc
         src/benchmark/BenchmarkAnalyzer.cpp
         src/shared/CliSettings.cpp
         src/io/ConfigSerialization.cpp
         src/qos/MemoryQoS.cpp
         src/core/Logger.cpp
+        src/profiles/AutoProfileLearner.cpp
+        src/i18n/TranslationManager.cpp
+        src/standby/StandbyPriorityPolicy.cpp
     )
     target_include_directories(RAMFluxTests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src

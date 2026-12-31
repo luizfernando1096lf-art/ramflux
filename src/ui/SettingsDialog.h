@@ -37,6 +37,7 @@ bool m_isApplyingProfile{false};
     QCheckBox* m_aiHeuristicsCheck;
     QCheckBox* m_miningModeCheck;
     QComboBox* m_themeCombo;
+    QComboBox* m_languageCombo;
     QCheckBox* m_rulesEnabledCheck;
     QTableWidget* m_rulesTable;
     QCheckBox* m_watchdogEnabledCheck;

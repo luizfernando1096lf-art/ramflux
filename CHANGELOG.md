@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.56.0] - 2026-12-31
+
+### Lote 3 - Perfis auto-aprendidos, i18n, SDK de plugins e standby por prioridade 0-7
+
+- **Perfis auto-aprendidos por exe** - `src/profiles/AutoProfileLearner.h/.cpp` rastreia execuções por nome de executável normalizado (PID reuse e finalização por saída tratados), acumula working set por execução e, ao completar 3 execuções com `avgWorkingSet > 1 GB` e `peak > 2 GB` (limites estritos), expõe o exe para o `FluxScheduler` criar automaticamente uma regra persistente `RuleType::PagePriority` com `PAGE_PRIORITY_LOW` no `ProcessRulesEngine` (sem duplicar regra existente). Processos críticos (`ProcessUtils::isKnownCriticalProcess`) e os próprios binários do RAMFlux são ignorados. Estado persistido em `QSettings` (`learnedProfiles`), exportado/importado no `ConfigSerialization` e exposto em `--status [--json]` (`learnedProfiles`/`learnedProfileNames`)
+- **i18n (`translations/`)** - `src/i18n/TranslationManager.h/.cpp` com `QTranslator` próprio que lê os arquivos `.ts` versionados em `translations/` via recurso Qt (`:/i18n/ramflux_pt_BR.ts`), sem depender de `lrelease`/`.qm`; tradução `pt_BR` das abas, menus, status e diálogo de configurações. Seleção por `--lang <en|pt_BR|auto>`, `--config set language <valor>` e combo "Language" em Configurações, persistida em `language`; `--status` informa o idioma ativo. `.gitignore` agora ignora apenas `translations/*.qm`
+- **SDK de plugins** - `Docs/PLUGIN_SDK.md` documenta o contrato `IPlugin`/`IPluginContext`, símbolos `extern "C"` `createPlugin`/`destroyPlugin`, limites de segurança (diretório `plugins` canônico, tamanho, Authenticode, publisher pinning, timeout de execução) e deploy; exemplo compilável em `sdk/example/ExamplePlugin.cpp` gera o alvo `RamFluxExamplePlugin` (`ramflux_example_plugin.dll`) em todo build; teste de contrato ABI em `TestPluginContract`
+- **Standby por prioridade 0-7** - `src/standby/StandbyPriorityPolicy.h/.cpp` decide de forma pura/pressionada (0..100) o alvo 0..7, se há demote/trim de processos ociosos e se é necessário purge completo; `FluxCleaner::intelligentStandbyClean` consulta `standbyPriorityDistribution` e usa a política; `NtApi::selectiveStandbyClean` agora executa o comando 5 para prioridade 0 (antes retornava `false` para `maxPriority == 0`) e, para alvos > 0, rebaixa/trima processos ociosos elegíveis antes do purge, restaurando as prioridades. É honesto quanto à API: páginas já em standby 1-7 não têm eviction seletiva documentada, então apenas pressão crítica (>=90) aciona purge completo; `StandbyWidget` exibe os 8 buckets e explica a política
+- **Testes** - novos `TestAutoProfileLearner`, `TestTranslationManager`, `TestStandbyPolicy` e `TestPluginContract`, somados aos testes existentes em `RAMFluxTests`/CTest
+
 ## [2.55.0] - 2026-12-29
 
 ### Lote 2 — Testes automatizados, CI executando, dedup honesto e métricas absolutas

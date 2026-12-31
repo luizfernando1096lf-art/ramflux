@@ -2,7 +2,7 @@
 
 **Intelligent Memory Orchestrator for Windows**
 
-[![Version](https://img.shields.io/badge/version-2.55.0-blue.svg)](https://github.com/luizfernando1096lf-art/ramflux/releases)
+[![Version](https://img.shields.io/badge/version-2.56.0-blue.svg)](https://github.com/luizfernando1096lf-art/ramflux/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4.svg)](https://github.com/luizfernando1096lf-art/ramflux)
 [![C++](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)](https://en.cppreference.com/w/cpp/20)
 [![Qt](https://img.shields.io/badge/Qt-6.11-41CD52.svg)](https://www.qt.io)
@@ -206,11 +206,19 @@ See [ARCHITECTURE.md](Docs/ARCHITECTURE.md) for full documentation.
 
 ## Versioning
 
-This project follows [Semantic Versioning](https://semver.org/). The current version is **2.55.0**.
+This project follows [Semantic Versioning](https://semver.org/). The current version is **2.56.0**.
 
 | Stream | Version |
 |--------|---------|
-| Latest Release | [v2.55.0](https://github.com/luizfernando1096lf-art/ramflux/releases/tag/v2.55.0) |
+| Latest Release | [v2.56.0](https://github.com/luizfernando1096lf-art/ramflux/releases/tag/v2.56.0) |
+
+### v2.56.0 - Lote 3: Perfis Auto-Aprendidos, i18n, SDK de Plugins e Standby 0-7
+
+**Novidades** (detalhes em [CHANGELOG.md](CHANGELOG.md)):
+- **Perfis auto-aprendidos por exe** - execuções com média > 1 GB e pico > 2 GB em 3 execuções criam automaticamente regra persistente `PAGE_PRIORITY_LOW` para processos em segundo plano, com guarda para processos críticos; estado em `QSettings` e exposto em `--status`
+- **i18n** - traduções versionadas em `translations/` (`pt_BR` e `en`) carregadas pelo `TranslationManager` sem `lrelease`; seleção por `--lang`, `--config set language` ou Configurações > Idioma
+- **SDK de plugins** - contrato documentado em [Docs/PLUGIN_SDK.md](Docs/PLUGIN_SDK.md) e exemplo compilável em `sdk/example/ExamplePlugin.cpp` (alvo `RamFluxExamplePlugin`), mantendo Authenticode e publisher pinning
+- **Standby por prioridade 0-7** - política pura por buckets 0-7 e pressão; comando 5 limpa prioridade 0, alvos maiores rebaixam/trimam processos ociosos elegíveis antes do purge e pressão crítica usa purge completo (honesto quanto aos limites da API); UI mostra os 8 buckets
 
 ### v2.55.0 - Lote 2: Testes Automatizados, CI Executando e Métricas Honestas
 

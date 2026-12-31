@@ -17,6 +17,7 @@
 #include "IoMonitor.h"
 #include "IoBandwidthThrottler.h"
 #include "hibernate/HibernateAssist.h"
+#include "profiles/AutoProfileLearner.h"
 namespace RAMFlux::Telemetry { class FluxTelemetry; }
 namespace RAMFlux::Optimizer { class FluxOptimizer; }
 namespace RAMFlux::Cleaner { class FluxCleaner; }
@@ -107,6 +108,7 @@ private:
     void applyPageFileTuning();
     void applyAdvancedCompressionTuning();
     void applyProcessClassification();
+    void applyAutoLearnedProfiles();
     void applyPredictiveHardFaultManagement();
     void applyPredictiveClean();
     void applyProcessMemoryFirewall();
@@ -195,6 +197,7 @@ std::unordered_map<uint32_t, uint32_t> m_restoredPriorities;
     Optimizer::FluxOptimizer* m_cachedOptimizer{nullptr};
     Cleaner::FluxCleaner* m_cachedCleaner{nullptr};
     Plugins::PluginManager* m_cachedPluginMgr{nullptr};
+    Profiles::AutoProfileLearner m_autoProfileLearner;
     int m_cachedModuleTicks{0};
     static constexpr int MODULE_CACHE_REFRESH_TICKS = 6;
 };

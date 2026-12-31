@@ -14,6 +14,7 @@
 #include "classifier/FluxClassifier.h"
 #include "ai/HeuristicEngine.h"
 #include "plugins/PluginManager.h"
+#include "rules/ProcessRulesEngine.h"
 #include "core/EventBus.h"
 #include "core/Logger.h"
 #include <windows.h>
@@ -56,7 +57,9 @@ FluxScheduler::FluxScheduler() {
 }
 FluxScheduler::~FluxScheduler() {    shutdown();
 }
-bool FluxScheduler::initialize() {    Logger::instance().info("[FluxScheduler] Initializing...");    if(!m_running.exchange(true)) {        m_thread = std::thread(&FluxScheduler::schedulerLoop, this);    }
+bool FluxScheduler::initialize() {    Logger::instance().info("[FluxScheduler] Initializing...");
+    m_autoProfileLearner.load();
+    if(!m_running.exchange(true)) {        m_thread = std::thread(&FluxScheduler::schedulerLoop, this);    }
     Logger::instance().info("[FluxScheduler] Scheduler thread started");
     return true;
 }
@@ -152,6 +155,7 @@ if(m_automationEnabled) {
             }
             applyAdvancedCompressionTuning();
             applyProcessClassification();
+            applyAutoLearnedProfiles();
             m_cpuLimiter.update();
             applyResponsiveness();
             applyIoMonitor();
@@ -948,6 +952,47 @@ void FluxScheduler::applyStandbyOrchestration() {
         cleaner->gentleStandbyClean();
     }
 }
+void FluxScheduler::applyAutoLearnedProfiles() {
+    auto entries = Process::ProcessCache::instance().processes();
+    std::vector<Profiles::WorkingSetSample> samples;
+    samples.reserve(entries.size());
+    for(const auto& e : entries) {
+        Profiles::WorkingSetSample s;
+        s.pid = e.pid;
+        s.exeName = std::string(e.name.begin(), e.name.end());
+        s.workingSetBytes = e.workingSet;
+        samples.push_back(std::move(s));
+    }
+    m_autoProfileLearner.observe(samples);
+    auto learned = m_autoProfileLearner.takeNewlyLearned();
+    if(learned.empty()) return;
+    auto* engine = dynamic_cast<Rules::ProcessRulesEngine*>(
+        Core::FluxCore::instance().moduleManager().getModule("ProcessRulesEngine"));
+    if(!engine) return;
+    auto existing = engine->allRules();
+    for(const auto& exe : learned) {
+        bool already = false;
+        for(const auto& r : existing) {
+            if(r.type == Rules::RuleType::PagePriority &&
+               r.value == static_cast<uint64_t>(Constants::PAGE_PRIORITY_LOW)) {
+                std::string pat = r.processPattern;
+                std::transform(pat.begin(), pat.end(), pat.begin(),
+                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if(pat == exe) { already = true; break; }
+            }
+        }
+        if(already) continue;
+        Rules::ProcessRule rule;
+        rule.processPattern = exe;
+        rule.type = Rules::RuleType::PagePriority;
+        rule.value = static_cast<uint64_t>(Constants::PAGE_PRIORITY_LOW);
+        rule.enabled = true;
+        if(engine->addRule(rule)) {
+            Logger::instance().info("[FluxScheduler] Auto-learned profile: created PAGE_PRIORITY_LOW rule for " + exe);
+        }
+    }
+}
+
 void FluxScheduler::applyFileCacheTuning() {
     auto now = std::chrono::steady_clock::now();
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastFileCacheCheck).count();

@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/i18n">
+        <file>ramflux_pt_BR.ts</file>
+    </qresource>
+</RCC>

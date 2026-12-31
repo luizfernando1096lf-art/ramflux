@@ -7,6 +7,7 @@
 #include "core/Logger.h"
 #include "helper/HelperClient.h"
 #include "process/ProcessCache.h"
+#include "standby/StandbyPriorityPolicy.h"
 #include <windows.h>
 #include <algorithm>
 #include <cstdint>
@@ -115,24 +116,20 @@ bool FluxCleaner::intelligentStandbyClean(const Telemetry::MemorySnapshot& snap)
             + std::to_string(diskQueue));
         return false;
     }
-    uint32_t maxPrio;
-    const char* prioName;
-    if(snap.pressureScore < Constants::PRESSURE_NORMAL_MAX) {
-        maxPrio = Constants::SL_STANDBY_PRIORITY_LOWEST;
-        prioName = "LOWEST (1)";
-    } else if(snap.pressureScore < Constants::PRESSURE_HIGH_MAX) {
-        maxPrio = Constants::SL_STANDBY_PRIORITY_BELOW_NORMAL;
-        prioName = "BELOW_NORMAL (2)";
-    } else if(snap.pressureScore < static_cast<uint64_t>(Constants::PRESSURE_CRITICAL_MIN)) {
-        maxPrio = Constants::SL_STANDBY_PRIORITY_NORMAL;
-        prioName = "NORMAL (5)";
-    } else {
-        Logger::instance().info("[FluxCleaner] Intelligent: pressure critical, full standby clear");
+    uint32_t buckets[8]{};
+    const bool haveBuckets = NtApi::standbyPriorityDistribution(buckets);
+    const auto plan = Standby::planForPressure(
+        static_cast<int>(snap.pressureScore), haveBuckets ? buckets : nullptr);
+    const std::string prioName = std::string(Standby::priorityLabel(plan.targetPriority))
+        + (plan.demoteEligibleProcesses ? " + idle demote/trim" : "");
+    if(plan.fullPurge) {
+        Logger::instance().info(std::string("[FluxCleaner] Intelligent: pressure critical, full standby purge (buckets above priority 0 need full purge): ")
+            + prioName);
         return cleanStandbyList(true);
     }
     Core::EventBus::instance().post(Constants::EventType::CleaningStarted);
     uint64_t before = NtApi::getStandbyMemorySize();
-    bool success = NtApi::selectiveStandbyClean(maxPrio);
+    bool success = NtApi::selectiveStandbyClean(plan.targetPriority);
     uint64_t after = NtApi::getStandbyMemorySize();
     if(success) {
         uint64_t recovered = (before > after) ? (before - after) : 0;
@@ -146,7 +143,8 @@ bool FluxCleaner::intelligentStandbyClean(const Telemetry::MemorySnapshot& snap)
         m_lastCleanTimeEpoch.store(std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
         Logger::instance().info(std::string("[FluxCleaner] Intelligent standby (") + prioName
-            + ", pressure=" + std::to_string(snap.pressureScore) + "): "
+            + ", pressure=" + std::to_string(snap.pressureScore)
+            + ", eligiblePages=" + std::to_string(plan.eligiblePages) + "): "
             + std::to_string(recovered / (1024*1024)) + " MB");
     }
     Core::EventBus::instance().post(Constants::EventType::CleaningFinished);

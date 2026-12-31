@@ -1,7 +1,7 @@
 ==============================
         RAMFlux - User Manual
 ==============================
-Version 2.55.0
+Version 2.56.0
 
 TABLE OF CONTENTS
 1. Introduction
@@ -851,6 +851,12 @@ Version 2.44.2:
 - Process rules with workload scope (Workload Condition): the
   rule only applies when the active workload (Game, Mining,
   Heavy, Office) matches the configured one
+
+Version 2.56.0 - Evolutions Batch 3 (auto-learned profiles, i18n, plugin SDK, priority-aware standby):
+- Auto-learned per-executable profiles: after 3 executions with average working set > 1 GB and peak > 2 GB, automatically creates a persistent PAGE_PRIORITY_LOW rule for background processes; critical system processes and RAMFlux itself are ignored
+- Internationalization: versioned translations in translations/ (pt_BR and en), selectable via Settings > Language or --lang <en|pt_BR|auto>, persisted in QSettings ("language") and exposed in --status
+- Plugin SDK: IPlugin/IPluginContext contract documented in Docs/PLUGIN_SDK.md with a compilable example in sdk/example/ExamplePlugin.cpp (RamFluxExamplePlugin target), keeping Authenticode signing and publisher pinning
+- Priority-aware standby 0-7: pure policy in StandbyPriorityPolicy uses the 8 standby buckets and pressure; command 5 clears priority 0, and for higher targets eligible idle processes are demoted/trimmed before purge; resident priorities 1-7 are only released by a full purge under critical pressure (documented in UI and logs)
 
 ==============================
 © 2026 RAMFlux Technologies
